@@ -1,0 +1,314 @@
+"""Reusable 3D block-placement primitives for modular Minecraft builds."""
+
+from typing import Callable, Iterable
+
+AIR = "minecraft:air"
+BlockGrid = dict[tuple[int, int, int], str]
+
+STONE_TEXTURES: dict[str, tuple[str, ...]] = {
+    "cobblestone": (
+        "minecraft:cobblestone",
+        "minecraft:cobblestone",
+        "minecraft:stone_bricks",
+        "minecraft:mossy_cobblestone",
+        "minecraft:andesite",
+    ),
+    "stone_bricks": (
+        "minecraft:stone_bricks",
+        "minecraft:stone_bricks",
+        "minecraft:cracked_stone_bricks",
+        "minecraft:cobblestone",
+        "minecraft:mossy_stone_bricks",
+    ),
+    "mossy_cobblestone": (
+        "minecraft:mossy_cobblestone",
+        "minecraft:mossy_cobblestone",
+        "minecraft:cobblestone",
+        "minecraft:mossy_stone_bricks",
+        "minecraft:andesite",
+    ),
+    "deepslate_bricks": (
+        "minecraft:deepslate_bricks",
+        "minecraft:deepslate_bricks",
+        "minecraft:cracked_deepslate_bricks",
+        "minecraft:cobbled_deepslate",
+        "minecraft:polished_deepslate",
+    ),
+}
+
+
+def pick_textured_block(x: int, y: int, z: int, palette: tuple[str, ...]) -> str:
+    """Pick a deterministic block from a texture palette for organic stone variation."""
+    if len(palette) == 1:
+        return palette[0]
+    hashed = abs(x * 73856093 ^ y * 19349663 ^ z * 83492791)
+    return palette[hashed % len(palette)]
+
+
+def fill_box(
+    blocks: BlockGrid,
+    x0: int,
+    x1: int,
+    y0: int,
+    y1: int,
+    z0: int,
+    z1: int,
+    block: str,
+) -> None:
+    """Fill an axis-aligned 3D box (inclusive bounds) with a single block state."""
+    for y in range(y0, y1 + 1):
+        for x in range(x0, x1 + 1):
+            for z in range(z0, z1 + 1):
+                blocks[(x, y, z)] = block
+
+
+def build_platform(
+    blocks: BlockGrid,
+    x0: int,
+    x1: int,
+    z0: int,
+    z1: int,
+    y: int,
+    fill_block: str,
+    *,
+    edge_block: str | None = None,
+    edge_palette: tuple[str, ...] | None = None,
+    corner_block: str | None = None,
+) -> None:
+    """Build a 1-block-tall rectangular floor/deck with optional textured border and corners."""
+    for x in range(x0, x1 + 1):
+        for z in range(z0, z1 + 1):
+            is_corner = x in (x0, x1) and z in (z0, z1)
+            is_edge = x in (x0, x1) or z in (z0, z1)
+            if is_corner and corner_block is not None:
+                blocks[(x, y, z)] = corner_block
+            elif is_edge and edge_palette is not None:
+                blocks[(x, y, z)] = pick_textured_block(x, y, z, edge_palette)
+            elif is_edge and edge_block is not None:
+                blocks[(x, y, z)] = edge_block
+            else:
+                blocks[(x, y, z)] = fill_block
+
+
+def build_corner_pillars(
+    blocks: BlockGrid,
+    x0: int,
+    x1: int,
+    z0: int,
+    z1: int,
+    y0: int,
+    y1: int,
+    pillar_block: str,
+) -> None:
+    """Place vertical pillars at the four corners of a rectangular footprint."""
+    for x in (x0, x1):
+        for z in (z0, z1):
+            for y in range(y0, y1 + 1):
+                blocks[(x, y, z)] = pillar_block
+
+
+def build_beam_frame(
+    blocks: BlockGrid,
+    x0: int,
+    x1: int,
+    z0: int,
+    z1: int,
+    y: int,
+    *,
+    beam_x: str,
+    beam_z: str,
+    corner_block: str | None = None,
+) -> None:
+    """Connect the four corners at height ``y`` with horizontal X/Z perimeter beams."""
+    for x in range(x0, x1 + 1):
+        for z in range(z0, z1 + 1):
+            is_corner = x in (x0, x1) and z in (z0, z1)
+            if is_corner:
+                if corner_block is not None:
+                    blocks[(x, y, z)] = corner_block
+                continue
+            if z in (z0, z1):
+                blocks[(x, y, z)] = beam_x
+            elif x in (x0, x1):
+                blocks[(x, y, z)] = beam_z
+
+
+def build_wall_shell(
+    blocks: BlockGrid,
+    x0: int,
+    x1: int,
+    z0: int,
+    z1: int,
+    y0: int,
+    y1: int,
+    wall_block: str | Callable[[int, int, int], str],
+    *,
+    corner_block: str | None = None,
+    open_sides: Iterable[str] = (),
+) -> None:
+    """Build perimeter walls around a rectangle, leaving any named sides open."""
+    open_set = set(open_sides)
+    resolve = wall_block if callable(wall_block) else (lambda _x, _y, _z: wall_block)
+    for y in range(y0, y1 + 1):
+        for x in range(x0, x1 + 1):
+            for z in range(z0, z1 + 1):
+                is_corner = x in (x0, x1) and z in (z0, z1)
+                if is_corner:
+                    if corner_block is not None:
+                        blocks[(x, y, z)] = corner_block
+                    elif not (
+                        (z == z0 and "north" in open_set)
+                        or (z == z1 and "south" in open_set)
+                        or (x == x0 and "west" in open_set)
+                        or (x == x1 and "east" in open_set)
+                    ):
+                        blocks[(x, y, z)] = resolve(x, y, z)
+                    continue
+
+                on_north = z == z0 and "north" not in open_set
+                on_south = z == z1 and "south" not in open_set
+                on_west = x == x0 and "west" not in open_set
+                on_east = x == x1 and "east" not in open_set
+                if on_north or on_south or on_west or on_east:
+                    blocks[(x, y, z)] = resolve(x, y, z)
+
+
+def build_railing_ring(
+    blocks: BlockGrid,
+    x0: int,
+    x1: int,
+    z0: int,
+    z1: int,
+    y: int,
+    rail_block: str,
+    *,
+    skip_sides: Iterable[str] = (),
+) -> None:
+    """Place a 1-block-tall perimeter railing around a deck or parapet."""
+    skipped = set(skip_sides)
+    for x in range(x0, x1 + 1):
+        for z in range(z0, z1 + 1):
+            on_north = z == z0 and "north" not in skipped
+            on_south = z == z1 and "south" not in skipped
+            on_west = x == x0 and "west" not in skipped
+            on_east = x == x1 and "east" not in skipped
+            if on_north or on_south or on_west or on_east:
+                blocks[(x, y, z)] = rail_block
+
+
+def build_pitched_roof(
+    blocks: BlockGrid,
+    x0: int,
+    x1: int,
+    z0: int,
+    z1: int,
+    base_y: int,
+    *,
+    stair_east: str,
+    stair_west: str,
+    trim_stair_east_top: str,
+    trim_stair_west_top: str,
+    trim_slab_top: str,
+    gable_wall_block: str,
+    gable_tie_beam_block: str,
+    ridge_beam_block: str,
+    ridge_cap_block: str,
+    overhang: int = 1,
+    closed_gables: bool = True,
+) -> None:
+    """Build a pitched gable roof with 4-sided overhang, upside-down trim, and solid gables."""
+    half_span = (x1 - x0) // 2
+    center_x = x0 + half_span
+    roof_z_start = z0 - overhang
+    roof_z_end = z1 + overhang
+
+    # Start 1 block outside x0/x1 at base_y - overhang for a true eave overhang on all sides
+    total_steps = half_span + overhang
+    for step in range(total_steps):
+        y = (base_y - overhang) + step
+        left_x = (x0 - overhang) + step
+        right_x = (x1 + overhang) - step
+
+        for z in range(roof_z_start, roof_z_end + 1):
+            blocks[(left_x, y, z)] = stair_east
+            blocks[(right_x, y, z)] = stair_west
+
+        # Upside-down trim stairs tucked under the front and back gable overhangs
+        if step >= overhang:
+            for gable_edge_z in (roof_z_start, roof_z_end):
+                blocks[(left_x, y - 1, gable_edge_z)] = trim_stair_west_top
+                blocks[(right_x, y - 1, gable_edge_z)] = trim_stair_east_top
+
+        # Solid gable triangle infill at z0 and z1 (no hollow gaps under the slope)
+        if closed_gables and step >= overhang:
+            infill_block = gable_tie_beam_block if step == overhang else gable_wall_block
+            for gable_z in (z0, z1):
+                for x in range(left_x + 1, right_x):
+                    blocks[(x, y, gable_z)] = infill_block
+
+    ridge_beam_y = base_y + half_span - 1
+    ridge_cap_y = base_y + half_span
+    for z in range(roof_z_start, roof_z_end + 1):
+        blocks[(center_x, ridge_beam_y, z)] = ridge_beam_block
+        blocks[(center_x, ridge_cap_y, z)] = ridge_cap_block
+
+    # Center keystone slab under the overhanging ridge beam
+    for gable_edge_z in (roof_z_start, roof_z_end):
+        blocks[(center_x, ridge_beam_y - 1, gable_edge_z)] = trim_slab_top
+
+
+def build_flat_roof_deck(
+    blocks: BlockGrid,
+    x0: int,
+    x1: int,
+    z0: int,
+    z1: int,
+    deck_y: int,
+    *,
+    deck_block: str,
+    rim_block: str,
+    overhang: int = 1,
+    snow_layer_block: str | None = None,
+) -> None:
+    """Build a flat roof deck with a raised rim and optional snow top layer."""
+    roof_x_start = x0 - overhang
+    roof_x_end = x1 + overhang
+    roof_z_start = z0 - overhang
+    roof_z_end = z1 + overhang
+    rim_y = deck_y + 1
+
+    for x in range(roof_x_start, roof_x_end + 1):
+        for z in range(roof_z_start, roof_z_end + 1):
+            blocks[(x, deck_y, z)] = deck_block
+            is_rim = x in (roof_x_start, roof_x_end) or z in (
+                roof_z_start,
+                roof_z_end,
+            )
+            if is_rim:
+                blocks[(x, rim_y, z)] = rim_block
+            elif snow_layer_block is not None:
+                blocks[(x, rim_y, z)] = snow_layer_block
+
+
+def place_trapdoor_planter(
+    blocks: BlockGrid,
+    x: int,
+    y: int,
+    z: int,
+    *,
+    soil_block: str = "minecraft:moss_block",
+    foliage_block: str = "minecraft:azalea_leaves[persistent=true]",
+    trapdoor_block: str,
+    trapdoor_offset: tuple[int, int] = (0, 0),
+) -> None:
+    """Place a planter box with foliage and an optional front-facing open trapdoor."""
+    blocks[(x, y, z)] = soil_block
+    blocks[(x, y + 1, z)] = foliage_block
+    dx, dz = trapdoor_offset
+    if dx != 0 or dz != 0:
+        blocks[(x + dx, y, z + dz)] = trapdoor_block
+
+
+def place_barrel(blocks: BlockGrid, x: int, y: int, z: int, facing: str = "up") -> None:
+    """Place a decorative storage barrel."""
+    blocks[(x, y, z)] = f"minecraft:barrel[facing={facing},open=false]"

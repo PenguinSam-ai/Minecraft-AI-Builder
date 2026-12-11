@@ -9,12 +9,41 @@ from nbtlib import ByteArray, Compound, Int, IntArray, Short
 
 try:
     from build_spec import CabinSpec, load_spec_file
+    from primitives import (
+        AIR,
+        STONE_TEXTURES,
+        BlockGrid,
+        build_beam_frame,
+        build_corner_pillars,
+        build_flat_roof_deck,
+        build_pitched_roof,
+        build_platform,
+        build_railing_ring,
+        build_wall_shell,
+        pick_textured_block,
+        place_barrel,
+        place_trapdoor_planter,
+    )
 except ImportError:
     from src.build_spec import CabinSpec, load_spec_file
+    from src.primitives import (
+        AIR,
+        STONE_TEXTURES,
+        BlockGrid,
+        build_beam_frame,
+        build_corner_pillars,
+        build_flat_roof_deck,
+        build_pitched_roof,
+        build_platform,
+        build_railing_ring,
+        build_wall_shell,
+        pick_textured_block,
+        place_barrel,
+        place_trapdoor_planter,
+    )
 
 # Minecraft 1.20.1 DataVersion (broadly compatible across 1.20+ and 1.21+)
 DATA_VERSION = 3465
-AIR = "minecraft:air"
 
 FOUNDATION_WALL_MAP = {
     "cobblestone": "minecraft:cobblestone_wall",
@@ -23,49 +52,68 @@ FOUNDATION_WALL_MAP = {
     "deepslate_bricks": "minecraft:deepslate_brick_wall",
 }
 
-BlockGrid = dict[tuple[int, int, int], str]
-
 
 @dataclass(frozen=True)
 class CabinMaterials:
     """Resolved Minecraft block states derived from a CabinSpec."""
 
-    foundation: str
-    wall: str
+    foundation_palette: tuple[str, ...]
+    wall_material: str
     chimney_cap: str
     planks: str
+    roof_planks: str
     fence: str
-    log_y: str
-    log_z: str
+    beam_x: str
+    beam_y: str
+    beam_z: str
     slab_bottom: str
     slab_top: str
+    roof_slab_bottom: str
+    roof_slab_top: str
     stair_east: str
     stair_west: str
+    trim_stair_east_top: str
+    trim_stair_west_top: str
     door_lower: str
     door_upper: str
     glass_pane_ew: str
     glass_pane_ns: str
     trim_wood: str
 
+    def wall_block(self, x: int, y: int, z: int) -> str:
+        """Resolve a wall block (textured stone or planks)."""
+        if self.wall_material == "stone":
+            return pick_textured_block(x, y, z, self.foundation_palette)
+        return self.planks
+
+    def stone_block(self, x: int, y: int, z: int) -> str:
+        """Resolve a textured stone block from the foundation palette."""
+        return pick_textured_block(x, y, z, self.foundation_palette)
+
     @classmethod
     def from_spec(cls, spec: CabinSpec) -> "CabinMaterials":
         p = spec.primary_wood
         t = spec.trim_wood
-        foundation = f"minecraft:{spec.foundation_block}"
-        planks = f"minecraft:{p}_planks"
-        wall = foundation if spec.wall_material == "stone" else planks
+        r = spec.roof_material
+        beam_prefix = f"stripped_{t}_log" if spec.stripped_logs else f"{t}_log"
         return cls(
-            foundation=foundation,
-            wall=wall,
+            foundation_palette=STONE_TEXTURES[spec.foundation_block],
+            wall_material=spec.wall_material,
             chimney_cap=FOUNDATION_WALL_MAP[spec.foundation_block],
-            planks=planks,
+            planks=f"minecraft:{p}_planks",
+            roof_planks=f"minecraft:{r}_planks",
             fence=f"minecraft:{t}_fence",
-            log_y=f"minecraft:{t}_log[axis=y]",
-            log_z=f"minecraft:{t}_log[axis=z]",
+            beam_x=f"minecraft:{beam_prefix}[axis=x]",
+            beam_y=f"minecraft:{beam_prefix}[axis=y]",
+            beam_z=f"minecraft:{beam_prefix}[axis=z]",
             slab_bottom=f"minecraft:{p}_slab[type=bottom]",
             slab_top=f"minecraft:{t}_slab[type=top]",
-            stair_east=f"minecraft:{p}_stairs[facing=east,half=bottom,shape=straight]",
-            stair_west=f"minecraft:{p}_stairs[facing=west,half=bottom,shape=straight]",
+            roof_slab_bottom=f"minecraft:{r}_slab[type=bottom]",
+            roof_slab_top=f"minecraft:{r}_slab[type=top]",
+            stair_east=f"minecraft:{r}_stairs[facing=east,half=bottom,shape=straight]",
+            stair_west=f"minecraft:{r}_stairs[facing=west,half=bottom,shape=straight]",
+            trim_stair_east_top=f"minecraft:{r}_stairs[facing=east,half=top,shape=straight]",
+            trim_stair_west_top=f"minecraft:{r}_stairs[facing=west,half=top,shape=straight]",
             door_lower=f"minecraft:{t}_door[facing=south,half=lower,hinge=left,open=false]",
             door_upper=f"minecraft:{t}_door[facing=south,half=upper,hinge=left,open=false]",
             glass_pane_ew="minecraft:glass_pane[east=true,west=true]",
@@ -94,12 +142,16 @@ class CabinLayout:
         return 2 if self.spec.has_balcony else 0
 
     @property
+    def porch_overhang(self) -> int:
+        return 2 if self.spec.has_porch else 0
+
+    @property
     def x_margin(self) -> int:
         return max(self.side_trim_margin, self.balcony_overhang)
 
     @property
     def z_margin(self) -> int:
-        return max(self.roof_overhang, self.balcony_overhang)
+        return max(self.roof_overhang, self.balcony_overhang, self.porch_overhang)
 
     @property
     def total_width(self) -> int:
@@ -148,31 +200,29 @@ class CabinLayout:
 
 
 def add_floor(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
-    """Build the y=0 floor with log corners, foundation border, and plank interior."""
-    for x in range(layout.x_start, layout.x_end + 1):
-        for z in range(layout.z_start, layout.z_end + 1):
-            is_corner = x in (layout.x_start, layout.x_end) and z in (
-                layout.z_start,
-                layout.z_end,
-            )
-            is_edge = x in (layout.x_start, layout.x_end) or z in (
-                layout.z_start,
-                layout.z_end,
-            )
-            if is_corner:
-                blocks[(x, 0, z)] = mat.log_y
-            elif is_edge:
-                blocks[(x, 0, z)] = mat.foundation
-            else:
-                blocks[(x, 0, z)] = mat.planks
+    """Build the y=0 floor with beam corners, textured stone border, and plank interior."""
+    build_platform(
+        blocks,
+        layout.x_start,
+        layout.x_end,
+        layout.z_start,
+        layout.z_end,
+        0,
+        mat.planks,
+        edge_palette=mat.foundation_palette,
+        corner_block=mat.beam_y,
+    )
 
 
 def add_window_framing(
     blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
 ) -> None:
-    """Add exterior sills, top awnings, and side shutters around windows."""
+    """Add recessed exterior sills, top awnings, and side shutters around windows."""
+    rx0, rx1 = layout.x_start + 1, layout.x_end - 1
+    rz0, rz1 = layout.z_start + 1, layout.z_end - 1
     center_x = (layout.x_start + layout.x_end) // 2
     center_z = (layout.z_start + layout.z_end) // 2
+    place_awning = layout.spec.wall_height > 3
 
     def frame_z_wall(
         wall_z: int,
@@ -183,9 +233,12 @@ def add_window_framing(
         trim_z = wall_z - 1 if outward_facing == "north" else wall_z + 1
         for x in window_xs:
             blocks[(x, 1, trim_z)] = mat.slab_top
-            blocks[(x, 3, trim_z)] = mat.trapdoor(outward_facing, open_vertical=False)
+            if place_awning:
+                blocks[(x, 3, trim_z)] = mat.trapdoor(
+                    outward_facing, open_vertical=False
+                )
         for x in shutter_xs:
-            if layout.x_start < x < layout.x_end:
+            if rx0 < x < rx1:
                 blocks[(x, 2, trim_z)] = mat.trapdoor(
                     outward_facing, open_vertical=True
                 )
@@ -199,80 +252,137 @@ def add_window_framing(
         trim_x = wall_x - 1 if outward_facing == "west" else wall_x + 1
         for z in window_zs:
             blocks[(trim_x, 1, z)] = mat.slab_top
-            blocks[(trim_x, 3, z)] = mat.trapdoor(outward_facing, open_vertical=False)
+            if place_awning:
+                blocks[(trim_x, 3, z)] = mat.trapdoor(
+                    outward_facing, open_vertical=False
+                )
         for z in shutter_zs:
-            if layout.z_start < z < layout.z_end:
+            if rz0 < z < rz1:
                 blocks[(trim_x, 2, z)] = mat.trapdoor(
                     outward_facing, open_vertical=True
                 )
 
-    frame_z_wall(
-        layout.z_start,
-        "north",
-        window_xs=(center_x - 2, center_x + 2),
-        shutter_xs=(center_x - 3, center_x - 1, center_x + 1, center_x + 3),
-    )
-    frame_z_wall(
-        layout.z_end,
-        "south",
-        window_xs=(center_x - 1, center_x, center_x + 1),
-        shutter_xs=(center_x - 2, center_x + 2),
-    )
-    side_windows = (center_z - 1, center_z, center_z + 1)
-    side_shutters = (center_z - 2, center_z + 2)
-    frame_x_wall(layout.x_start, "west", side_windows, side_shutters)
-    frame_x_wall(layout.x_end, "east", side_windows, side_shutters)
+    if layout.spec.width >= 9:
+        frame_z_wall(
+            rz0,
+            "north",
+            window_xs=(center_x - 2, center_x + 2),
+            shutter_xs=(center_x - 3, center_x - 1, center_x + 1, center_x + 3),
+        )
+        frame_z_wall(
+            rz1,
+            "south",
+            window_xs=(center_x - 1, center_x, center_x + 1),
+            shutter_xs=(center_x - 2, center_x + 2),
+        )
+    else:
+        frame_z_wall(
+            rz1,
+            "south",
+            window_xs=(center_x,),
+            shutter_xs=(center_x - 1, center_x + 1),
+        )
+
+    if layout.spec.length >= 9:
+        side_windows: tuple[int, ...] = (center_z - 1, center_z, center_z + 1)
+        side_shutters: tuple[int, ...] = (center_z - 2, center_z + 2)
+    else:
+        side_windows = (center_z,)
+        side_shutters = (center_z - 1, center_z + 1)
+    frame_x_wall(rx0, "west", side_windows, side_shutters)
+    frame_x_wall(rx1, "east", side_windows, side_shutters)
 
 
 def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
-    """Build walls with log corners, a two-block door, and configured windows."""
+    """Build corner pillars, top beams, and recessed walls according to wall_mode."""
+    # Outer structural frame: stripped/bark corner pillars + top horizontal beam plate
+    build_corner_pillars(
+        blocks,
+        layout.x_start,
+        layout.x_end,
+        layout.z_start,
+        layout.z_end,
+        1,
+        layout.spec.wall_height,
+        mat.beam_y,
+    )
+    build_beam_frame(
+        blocks,
+        layout.x_start,
+        layout.x_end,
+        layout.z_start,
+        layout.z_end,
+        layout.spec.wall_height,
+        beam_x=mat.beam_x,
+        beam_z=mat.beam_z,
+        corner_block=mat.beam_y,
+    )
+
+    if layout.spec.wall_mode == "pillars":
+        brace_y = layout.spec.wall_height - 1
+        if brace_y >= 2:
+            for z in (layout.z_start, layout.z_end):
+                blocks[(layout.x_start + 1, brace_y, z)] = mat.fence
+                blocks[(layout.x_end - 1, brace_y, z)] = mat.fence
+            for x in (layout.x_start, layout.x_end):
+                blocks[(x, brace_y, layout.z_start + 1)] = mat.fence
+                blocks[(x, brace_y, layout.z_end - 1)] = mat.fence
+        return
+
+    rx0, rx1 = layout.x_start + 1, layout.x_end - 1
+    rz0, rz1 = layout.z_start + 1, layout.z_end - 1
+    wall_top = max(1, layout.spec.wall_height - 1)
+
+    if layout.spec.wall_mode == "open_front":
+        build_wall_shell(
+            blocks,
+            rx0,
+            rx1,
+            rz0,
+            rz1,
+            1,
+            wall_top,
+            mat.wall_block,
+            open_sides=("north",),
+        )
+        return
+
     center_x = (layout.x_start + layout.x_end) // 2
     center_z = (layout.z_start + layout.z_end) // 2
     use_panes = layout.spec.window_style in ("framed_panes", "simple_panes")
+    front_win_xs = (center_x - 2, center_x + 2) if layout.spec.width >= 9 else ()
+    back_win_xs = (
+        (center_x - 1, center_x, center_x + 1)
+        if layout.spec.width >= 9
+        else (center_x,)
+    )
+    side_win_zs = (
+        (center_z - 1, center_z, center_z + 1)
+        if layout.spec.length >= 9
+        else (center_z,)
+    )
 
-    for y in range(1, layout.spec.wall_height + 1):
-        for x in range(layout.x_start, layout.x_end + 1):
-            for z in range(layout.z_start, layout.z_end + 1):
-                is_corner = x in (layout.x_start, layout.x_end) and z in (
-                    layout.z_start,
-                    layout.z_end,
-                )
-                is_wall = x in (layout.x_start, layout.x_end) or z in (
-                    layout.z_start,
-                    layout.z_end,
-                )
-                if not is_wall:
+    for y in range(1, wall_top + 1):
+        for x in range(rx0, rx1 + 1):
+            for z in range(rz0, rz1 + 1):
+                if not (x in (rx0, rx1) or z in (rz0, rz1)):
                     continue
 
-                if is_corner:
-                    blocks[(x, y, z)] = mat.log_y
-                elif z == layout.z_start and x == center_x and y == 1:
+                if z == rz0 and x == center_x and y == 1:
                     blocks[(x, y, z)] = mat.door_lower
-                elif z == layout.z_start and x == center_x and y == 2:
+                elif z == rz0 and x == center_x and y == 2:
                     blocks[(x, y, z)] = mat.door_upper
-                elif (
-                    z == layout.z_start
-                    and x in (center_x - 2, center_x + 2)
-                    and y == 2
-                ):
+                elif z == rz0 and x in front_win_xs and y == 2:
                     blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
-                elif (
-                    z == layout.z_end
-                    and x in (center_x - 1, center_x, center_x + 1)
-                    and y == 2
-                ):
+                elif z == rz1 and x in back_win_xs and y == 2:
                     blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
-                elif (
-                    x in (layout.x_start, layout.x_end)
-                    and z in (center_z - 1, center_z, center_z + 1)
-                    and y == 2
-                ):
+                elif x in (rx0, rx1) and z in side_win_zs and y == 2:
                     blocks[(x, y, z)] = mat.glass_pane_ns if use_panes else AIR
                 elif (
                     layout.spec.wall_height >= 8
                     and y == 5
                     and (not layout.spec.has_balcony or y < layout.balcony_y - 1)
-                    and z in (layout.z_start, layout.z_end)
+                    and z in (rz0, rz1)
                     and x == center_x
                 ):
                     blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
@@ -280,133 +390,243 @@ def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
                     layout.spec.wall_height >= 8
                     and y == 5
                     and (not layout.spec.has_balcony or y < layout.balcony_y - 1)
-                    and x in (layout.x_start, layout.x_end)
+                    and x in (rx0, rx1)
                     and z == center_z
                 ):
                     blocks[(x, y, z)] = mat.glass_pane_ns if use_panes else AIR
                 else:
-                    blocks[(x, y, z)] = mat.wall
+                    blocks[(x, y, z)] = mat.wall_block(x, y, z)
 
     if layout.spec.window_style == "framed_panes":
         add_window_framing(blocks, layout, mat)
 
-    # Keep the doorway approach (just outside and inside the door) explicitly clear
+    # Keep the doorway approach (on the recessed step and inside) explicitly clear
     for y in (1, 2):
-        blocks[(center_x, y, layout.z_start - 1)] = AIR
-        blocks[(center_x, y, layout.z_start + 1)] = AIR
+        blocks[(center_x, y, rz0 - 1)] = AIR
+        blocks[(center_x, y, rz0 + 1)] = AIR
+
+
+def add_porch(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
+    """Add a 2-block ground-level front wooden porch with railings and corner lanterns."""
+    porch_z0 = layout.z_start - 2
+    porch_z1 = layout.z_start - 1
+    center_x = (layout.x_start + layout.x_end) // 2
+
+    build_platform(
+        blocks,
+        layout.x_start,
+        layout.x_end,
+        porch_z0,
+        porch_z1,
+        0,
+        mat.planks,
+        edge_palette=mat.foundation_palette,
+        corner_block=mat.beam_y,
+    )
+    build_railing_ring(
+        blocks,
+        layout.x_start,
+        layout.x_end,
+        porch_z0,
+        porch_z1,
+        1,
+        mat.fence,
+        skip_sides=("south",),
+    )
+    blocks[(center_x, 1, porch_z0)] = AIR
+
+    for corner_x in (layout.x_start, layout.x_end):
+        blocks[(corner_x, 2, porch_z0)] = mat.fence
+        if not layout.spec.has_balcony or layout.balcony_y > 3:
+            blocks[(corner_x, 3, porch_z0)] = "minecraft:lantern[hanging=false]"
 
 
 def add_balcony(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
     """Add an upper interior landing, wrap-around wooden balcony, railing, and doorway."""
     by = layout.balcony_y
+    rx0, rx1 = layout.x_start + 1, layout.x_end - 1
+    rz0, rz1 = layout.z_start + 1, layout.z_end - 1
     center_x = (layout.x_start + layout.x_end) // 2
     center_z = (layout.z_start + layout.z_end) // 2
     use_panes = layout.spec.window_style in ("framed_panes", "simple_panes")
 
     # Upper interior wooden floor at balcony level
-    for x in range(layout.x_start + 1, layout.x_end):
-        for z in range(layout.z_start + 1, layout.z_end):
-            blocks[(x, by, z)] = mat.planks
+    if rx1 - rx0 >= 2 and rz1 - rz0 >= 2:
+        build_platform(blocks, rx0 + 1, rx1 - 1, rz0 + 1, rz1 - 1, by, mat.planks)
 
-    # 2-block wrap-around wooden deck with outer fence railing and slab supports
+    # 2-block wrap-around wooden deck extending seamlessly from the recessed walls
     bx_start, bx_end = layout.x_start - 2, layout.x_end + 2
     bz_start, bz_end = layout.z_start - 2, layout.z_end + 2
     for x in range(bx_start, bx_end + 1):
         for z in range(bz_start, bz_end + 1):
-            inside_tower = (
-                layout.x_start <= x <= layout.x_end
-                and layout.z_start <= z <= layout.z_end
+            inside_recessed = rx0 <= x <= rx1 and rz0 <= z <= rz1
+            is_outer_pillar = x in (layout.x_start, layout.x_end) and z in (
+                layout.z_start,
+                layout.z_end,
             )
-            if inside_tower:
+            if inside_recessed or is_outer_pillar:
                 continue
 
             blocks[(x, by, z)] = mat.planks
-            if x in (bx_start, bx_end) or z in (bz_start, bz_end):
-                blocks[(x, by + 1, z)] = mat.fence
-            elif (
-                x in (layout.x_start - 1, layout.x_end + 1)
-                and z in (layout.z_start - 1, center_z, layout.z_end + 1)
-            ) or (
-                z in (layout.z_start - 1, layout.z_end + 1) and x == center_x
+            if (
+                x not in (bx_start, bx_end)
+                and z not in (bz_start, bz_end)
+                and (
+                    (
+                        x in (layout.x_start - 1, layout.x_end + 1)
+                        and z in (layout.z_start - 1, center_z, layout.z_end + 1)
+                    )
+                    or (
+                        z in (layout.z_start - 1, layout.z_end + 1)
+                        and x == center_x
+                    )
+                )
             ):
                 blocks[(x, by - 1, z)] = mat.slab_top
 
-    # Upper doorway onto the front balcony and lookout windows on the other 3 walls
-    for y in (by + 1, by + 2):
-        if y <= layout.spec.wall_height:
-            blocks[(center_x, y, layout.z_start)] = AIR
+    build_railing_ring(blocks, bx_start, bx_end, bz_start, bz_end, by + 1, mat.fence)
+    for lx in (bx_start, bx_end):
+        for lz in (bz_start, bz_end):
+            blocks[(lx, by + 2, lz)] = "minecraft:lantern[hanging=false]"
 
-    if by + 2 <= layout.spec.wall_height:
-        pane_ew = mat.glass_pane_ew if use_panes else AIR
-        pane_ns = mat.glass_pane_ns if use_panes else AIR
-        blocks[(center_x, by + 2, layout.z_end)] = pane_ew
-        blocks[(layout.x_start, by + 2, center_z)] = pane_ns
-        blocks[(layout.x_end, by + 2, center_z)] = pane_ns
+    # Upper doorway onto the front balcony and lookout windows on the other 3 recessed walls
+    if layout.spec.wall_mode == "enclosed":
+        for y in (by + 1, by + 2):
+            if y <= layout.spec.wall_height:
+                blocks[(center_x, y, rz0)] = AIR
+
+        if by + 2 <= layout.spec.wall_height:
+            pane_ew = mat.glass_pane_ew if use_panes else AIR
+            pane_ns = mat.glass_pane_ns if use_panes else AIR
+            blocks[(center_x, by + 2, rz1)] = pane_ew
+            blocks[(rx0, by + 2, center_z)] = pane_ns
+            blocks[(rx1, by + 2, center_z)] = pane_ns
 
 
 def add_pitched_gable_roof(
     blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
 ) -> None:
-    """Add a pitched stair gable roof with log-framed gables and a ridge cap."""
-    half_span = (layout.x_end - layout.x_start) // 2
-    center_x = layout.x_start + half_span
-    roof_z_start = layout.z_start - layout.roof_overhang
-    roof_z_end = layout.z_end + layout.roof_overhang
-
-    for step in range(half_span):
-        y = layout.roof_base_y + step
-        left_x = layout.x_start + step
-        right_x = layout.x_end - step
-
-        for z in range(roof_z_start, roof_z_end + 1):
-            blocks[(left_x, y, z)] = mat.stair_east
-            blocks[(right_x, y, z)] = mat.stair_west
-
-        for gable_z in (layout.z_start, layout.z_end):
-            for x in range(left_x + 1, right_x):
-                is_gable_edge = x in (left_x + 1, right_x - 1)
-                blocks[(x, y, gable_z)] = mat.log_y if is_gable_edge else mat.planks
-
-    ridge_beam_y = layout.roof_base_y + half_span - 1
-    ridge_cap_y = layout.roof_base_y + half_span
-    ridge_cap = "minecraft:snow[layers=4]" if layout.spec.snow_roof else mat.slab_bottom
-    for z in range(roof_z_start, roof_z_end + 1):
-        blocks[(center_x, ridge_beam_y, z)] = mat.log_z
-        blocks[(center_x, ridge_cap_y, z)] = ridge_cap
+    """Add a pitched stair gable roof with 4-sided overhang, trim, and solid gables."""
+    ridge_cap = (
+        "minecraft:snow[layers=4]" if layout.spec.snow_roof else mat.roof_slab_bottom
+    )
+    build_pitched_roof(
+        blocks,
+        layout.x_start,
+        layout.x_end,
+        layout.z_start,
+        layout.z_end,
+        layout.roof_base_y,
+        stair_east=mat.stair_east,
+        stair_west=mat.stair_west,
+        trim_stair_east_top=mat.trim_stair_east_top,
+        trim_stair_west_top=mat.trim_stair_west_top,
+        trim_slab_top=mat.roof_slab_top,
+        gable_wall_block=mat.roof_planks,
+        gable_tie_beam_block=mat.beam_x,
+        ridge_beam_block=mat.beam_z,
+        ridge_cap_block=ridge_cap,
+        overhang=layout.roof_overhang,
+        closed_gables=True,
+    )
 
 
 def add_flat_roof(
     blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
 ) -> None:
     """Add a flat plank roof deck with a raised slab rim and optional snow layer."""
-    roof_z_start = layout.z_start - layout.roof_overhang
-    roof_z_end = layout.z_end + layout.roof_overhang
-    deck_y = layout.roof_base_y
-    rim_y = deck_y + 1
+    build_flat_roof_deck(
+        blocks,
+        layout.x_start,
+        layout.x_end,
+        layout.z_start,
+        layout.z_end,
+        layout.roof_base_y,
+        deck_block=mat.roof_planks,
+        rim_block=mat.roof_slab_bottom,
+        overhang=layout.roof_overhang,
+        snow_layer_block="minecraft:snow[layers=1]" if layout.spec.snow_roof else None,
+    )
 
-    for x in range(layout.x_start, layout.x_end + 1):
-        for z in range(roof_z_start, roof_z_end + 1):
-            blocks[(x, deck_y, z)] = mat.planks
-            is_rim = x in (layout.x_start, layout.x_end) or z in (
-                roof_z_start,
-                roof_z_end,
-            )
-            if is_rim:
-                blocks[(x, rim_y, z)] = mat.slab_bottom
-            elif layout.spec.snow_roof:
-                blocks[(x, rim_y, z)] = "minecraft:snow[layers=1]"
+
+def add_exterior_details(
+    blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
+) -> None:
+    """Add organic greenery, trapdoor planters, barrels, and hanging entrance lanterns."""
+    center_x = (layout.x_start + layout.x_end) // 2
+
+    # Organic leaf clusters tucked beside exterior corners
+    blocks[(layout.x_end + 1, 1, layout.z_end)] = "minecraft:oak_leaves[persistent=true]"
+    blocks[(layout.x_end + 1, 2, layout.z_end)] = "minecraft:azalea_leaves[persistent=true]"
+    blocks[(layout.x_end + 1, 1, layout.z_end - 1)] = "minecraft:azalea_leaves[persistent=true]"
+    blocks[(layout.x_end, 1, layout.z_end + 1)] = "minecraft:oak_leaves[persistent=true]"
+
+    if not layout.spec.has_porch:
+        blocks[(layout.x_start - 1, 1, layout.z_start + 1)] = (
+            "minecraft:oak_leaves[persistent=true]"
+        )
+        blocks[(layout.x_start - 1, 1, layout.z_start + 2)] = (
+            "minecraft:azalea_leaves[persistent=true]"
+        )
+
+    # Barrels tucked cleanly at the back-left corner (and porch corner when present)
+    place_barrel(blocks, layout.x_start - 1, 1, layout.z_end)
+    place_barrel(blocks, layout.x_start - 1, 1, layout.z_end - 1)
+    if layout.spec.has_porch:
+        place_barrel(blocks, layout.x_end - 1, 1, layout.z_start - 1)
+
+    # Trapdoor planters in recessed bays or along the back wall
+    if layout.spec.wall_mode == "pillars":
+        place_trapdoor_planter(
+            blocks,
+            center_x,
+            1,
+            layout.z_end,
+            foliage_block="minecraft:flowering_azalea_leaves[persistent=true]",
+            trapdoor_block=mat.trapdoor("south", open_vertical=True),
+            trapdoor_offset=(0, 1),
+        )
+    else:
+        place_trapdoor_planter(
+            blocks,
+            layout.x_start + 1,
+            1,
+            layout.z_end,
+            foliage_block="minecraft:azalea_leaves[persistent=true]",
+            trapdoor_block=mat.trapdoor("south", open_vertical=True),
+            trapdoor_offset=(0, 1),
+        )
+        if not layout.spec.has_porch:
+            for planter_x in (layout.x_start + 1, layout.x_end - 1):
+                place_trapdoor_planter(
+                    blocks,
+                    planter_x,
+                    1,
+                    layout.z_start,
+                    foliage_block="minecraft:azalea_leaves[persistent=true]",
+                    trapdoor_block=mat.trapdoor("north", open_vertical=True),
+                    trapdoor_offset=(0, -1),
+                )
+
+    # Hanging lantern directly under the front gable keystone on non-balcony pitched roofs
+    if layout.spec.roof_style == "pitched_gable" and not layout.spec.has_balcony:
+        half_span = (layout.x_end - layout.x_start) // 2
+        ridge_beam_y = layout.roof_base_y + half_span - 1
+        blocks[(center_x, ridge_beam_y - 2, layout.z_start - layout.roof_overhang)] = (
+            "minecraft:lantern[hanging=true]"
+        )
 
 
 def add_chimney(
     blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
 ) -> None:
-    """Add a stone chimney in the back-left corner rising cleanly above the roof."""
+    """Add a textured stone chimney in the back-left corner rising cleanly above the roof."""
     chimney_x = layout.x_start + 1
     chimney_z = layout.z_end - 1
     shaft_top_y = layout.roof_peak_y
 
     for y in range(1, shaft_top_y + 1):
-        blocks[(chimney_x, y, chimney_z)] = mat.foundation
+        blocks[(chimney_x, y, chimney_z)] = mat.stone_block(chimney_x, y, chimney_z)
     blocks[(chimney_x, shaft_top_y + 1, chimney_z)] = mat.chimney_cap
 
 
@@ -419,6 +639,9 @@ def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
     add_floor(blocks, layout, materials)
     add_walls(blocks, layout, materials)
 
+    if spec.has_porch:
+        add_porch(blocks, layout, materials)
+
     if spec.has_balcony:
         add_balcony(blocks, layout, materials)
 
@@ -426,6 +649,8 @@ def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
         add_flat_roof(blocks, layout, materials)
     else:
         add_pitched_gable_roof(blocks, layout, materials)
+
+    add_exterior_details(blocks, layout, materials)
 
     if spec.has_chimney:
         add_chimney(blocks, layout, materials)

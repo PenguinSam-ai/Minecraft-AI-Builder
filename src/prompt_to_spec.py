@@ -21,8 +21,10 @@ try:
         VALID_FOUNDATIONS,
         VALID_ROOF_STYLES,
         VALID_WALL_MATERIALS,
+        VALID_WALL_MODES,
         VALID_WINDOW_STYLES,
         VALID_WOODS,
+        contrasting_roof_wood,
     )
     from v1_cabin import CabinLayout, generate_schematic_from_spec
 except ImportError:
@@ -36,8 +38,10 @@ except ImportError:
         VALID_FOUNDATIONS,
         VALID_ROOF_STYLES,
         VALID_WALL_MATERIALS,
+        VALID_WALL_MODES,
         VALID_WINDOW_STYLES,
         VALID_WOODS,
+        contrasting_roof_wood,
     )
     from src.v1_cabin import CabinLayout, generate_schematic_from_spec
 
@@ -52,13 +56,17 @@ Rules:
 3. For any detail the user does not specify, use the default value.
 4. Keep "width" and "length" as odd integers between {MIN_SIZE} and {MAX_SIZE}, and "wall_height" between {MIN_WALL_HEIGHT} and {MAX_WALL_HEIGHT}.
 5. For watchtowers or towers, use a compact footprint (e.g. 7x7), taller "wall_height" (10-14), "wall_material": "stone" when stone/cobblestone is requested, and "has_balcony": true when a balcony or lookout ledge is mentioned.
+6. Use "wall_mode": "pillars" for open-air pavilions/gazebos, "open_front" for 3-walled open-front builds, and "has_porch": true when a front porch or veranda is mentioned.
+7. Enforce material contrast: set "roof_material" to a darker contrasting wood ("spruce" or "dark_oak") when "primary_wood" is light ("birch" or "oak"), unless the user requests a specific roof wood. Keep "stripped_logs": true for clean structural beams.
 
 Allowed values:
 - roof_style: {", ".join(VALID_ROOF_STYLES)}
 - primary_wood: {", ".join(VALID_WOODS)}
 - trim_wood: {", ".join(VALID_WOODS)}
+- roof_material: {", ".join(VALID_WOODS)}
 - foundation_block: {", ".join(VALID_FOUNDATIONS)}
 - wall_material: {", ".join(VALID_WALL_MATERIALS)}
+- wall_mode: {", ".join(VALID_WALL_MODES)}
 - window_style: {", ".join(VALID_WINDOW_STYLES)}
 
 JSON Schema:
@@ -100,6 +108,13 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
     if not isinstance(raw_data, dict):
         return defaults
 
+    primary_wood = _sanitize_choice(
+        raw_data.get("primary_wood", defaults["primary_wood"]),
+        defaults["primary_wood"],
+        VALID_WOODS,
+    )
+    default_roof = contrasting_roof_wood(primary_wood)
+
     return {
         "width": _sanitize_odd_int(
             raw_data.get("width", defaults["width"]),
@@ -124,14 +139,15 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
             defaults["roof_style"],
             VALID_ROOF_STYLES,
         ),
-        "primary_wood": _sanitize_choice(
-            raw_data.get("primary_wood", defaults["primary_wood"]),
-            defaults["primary_wood"],
-            VALID_WOODS,
-        ),
+        "primary_wood": primary_wood,
         "trim_wood": _sanitize_choice(
             raw_data.get("trim_wood", defaults["trim_wood"]),
             defaults["trim_wood"],
+            VALID_WOODS,
+        ),
+        "roof_material": _sanitize_choice(
+            raw_data.get("roof_material", default_roof),
+            default_roof,
             VALID_WOODS,
         ),
         "foundation_block": _sanitize_choice(
@@ -144,10 +160,19 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
             defaults["wall_material"],
             VALID_WALL_MATERIALS,
         ),
+        "wall_mode": _sanitize_choice(
+            raw_data.get("wall_mode", defaults["wall_mode"]),
+            defaults["wall_mode"],
+            VALID_WALL_MODES,
+        ),
         "window_style": _sanitize_choice(
             raw_data.get("window_style", defaults["window_style"]),
             defaults["window_style"],
             VALID_WINDOW_STYLES,
+        ),
+        "stripped_logs": _sanitize_bool(
+            raw_data.get("stripped_logs", defaults["stripped_logs"]),
+            defaults["stripped_logs"],
         ),
         "has_chimney": _sanitize_bool(
             raw_data.get("has_chimney", defaults["has_chimney"]),
@@ -160,6 +185,10 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
         "has_balcony": _sanitize_bool(
             raw_data.get("has_balcony", defaults["has_balcony"]),
             defaults["has_balcony"],
+        ),
+        "has_porch": _sanitize_bool(
+            raw_data.get("has_porch", defaults["has_porch"]),
+            defaults["has_porch"],
         ),
     }
 
@@ -255,8 +284,9 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     elif "tall" in text or "high ceiling" in text:
         spec_data["wall_height"] = 4
 
-    # Check explicit "<wood> trim" first, then strip it so it doesn't override primary_wood
+    # Check explicit "<wood> trim" and "<wood> roof" first, then strip them
     trim_wood: str | None = None
+    roof_material: str | None = None
     text_for_primary = text
     for label, wood_id in (
         ("dark oak", "dark_oak"),
@@ -265,10 +295,13 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         ("oak", "oak"),
     ):
         trim_phrase = f"{label} trim"
-        if trim_phrase in text:
+        if trim_phrase in text_for_primary and trim_wood is None:
             trim_wood = wood_id
             text_for_primary = text_for_primary.replace(trim_phrase, "")
-            break
+        roof_phrase = f"{label} roof"
+        if roof_phrase in text_for_primary and roof_material is None:
+            roof_material = wood_id
+            text_for_primary = text_for_primary.replace(roof_phrase, "")
 
     # Primary wood choice (check "dark oak" before "oak")
     for label, wood_id in (
@@ -282,6 +315,11 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
             break
 
     spec_data["trim_wood"] = trim_wood or spec_data["primary_wood"]
+    spec_data["roof_material"] = roof_material or contrasting_roof_wood(
+        spec_data["primary_wood"]
+    )
+    if "bark log" in text or "unstripped" in text:
+        spec_data["stripped_logs"] = False
 
     # Foundation materials
     if "deepslate" in text:
@@ -317,7 +355,24 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     ):
         spec_data["wall_material"] = "stone"
 
-    # Roof, windows, balcony, chimney, and snow
+    # Roof, wall enclosure mode, windows, porch, balcony, chimney, and snow
+    if any(
+        kw in text
+        for kw in (
+            "gazebo",
+            "pavilion",
+            "open-air",
+            "open air",
+            "open-sided",
+            "open sided",
+            "pillars",
+            "no walls",
+        )
+    ):
+        spec_data["wall_mode"] = "pillars"
+    elif "open-front" in text or "open front" in text:
+        spec_data["wall_mode"] = "open_front"
+
     if "flat roof" in text or "flat-roof" in text:
         spec_data["roof_style"] = "flat_roof"
 
@@ -325,6 +380,9 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["window_style"] = "open"
     elif "simple window" in text or "no shutter" in text:
         spec_data["window_style"] = "simple_panes"
+
+    if any(kw in text for kw in ("porch", "veranda", "front deck")):
+        spec_data["has_porch"] = True
 
     if any(kw in text for kw in ("balcony", "ledge", "lookout deck", "observation deck")):
         spec_data["has_balcony"] = True
@@ -341,16 +399,25 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
 def format_build_plan(spec: CabinSpec, layout: CabinLayout) -> str:
     """Return a concise plain-English Build Plan summary for a CabinSpec."""
     wall_desc = (
-        f"{spec.foundation_block} walls"
+        "corner pillars only"
+        if spec.wall_mode == "pillars"
+        else f"{spec.foundation_block} walls"
         if spec.wall_material == "stone"
         else f"{spec.primary_wood}_planks walls"
     )
+    if spec.wall_mode == "open_front":
+        wall_desc += " (open front)"
+    beam_label = f"stripped_{spec.trim_wood}_log" if spec.stripped_logs else f"{spec.trim_wood}_log"
     lines = [
         "Build Plan:",
         f"- Base & height: {spec.width}x{spec.length} footprint, wall_height={spec.wall_height}",
-        f"- Materials: {wall_desc}, {spec.trim_wood}_log corners, {spec.foundation_block} foundation",
-        f"- Roof: {spec.roof_style} (y={layout.roof_base_y} to y={layout.roof_peak_y})",
+        f"- Materials: {wall_desc}, {beam_label} beams, {spec.foundation_block} textured stone",
+        f"- Roof: {spec.roof_style} in {spec.roof_material} (y={layout.roof_base_y} to y={layout.roof_peak_y})",
     ]
+    if spec.has_porch:
+        lines.append(
+            f"- Porch: 2-block front {spec.primary_wood} deck at y=0 with {spec.trim_wood} fence railing and lanterns"
+        )
     if spec.has_balcony:
         lines.append(
             f"- Balcony: 2-block wrap-around {spec.primary_wood} deck at y={layout.balcony_y} "

@@ -7,6 +7,7 @@ from typing import Any
 
 VALID_WOODS = ("spruce", "oak", "dark_oak", "birch")
 VALID_WALL_MATERIALS = ("wood", "stone")
+VALID_WALL_MODES = ("enclosed", "open_front", "pillars")
 VALID_FOUNDATIONS = (
     "cobblestone",
     "stone_bricks",
@@ -20,6 +21,18 @@ MIN_SIZE = 7
 MAX_SIZE = 21
 MIN_WALL_HEIGHT = 3
 MAX_WALL_HEIGHT = 20
+
+CONTRAST_ROOF_WOODS: dict[str, str] = {
+    "birch": "spruce",
+    "oak": "dark_oak",
+    "spruce": "dark_oak",
+    "dark_oak": "spruce",
+}
+
+
+def contrasting_roof_wood(primary_wood: str) -> str:
+    """Pick a contrasting roof wood (darker roofs for light walls/trim)."""
+    return CONTRAST_ROOF_WOODS.get(primary_wood, "dark_oak")
 
 # JSON Schema summary useful both for documentation and LLM system prompts.
 CABIN_JSON_SCHEMA: dict[str, Any] = {
@@ -62,6 +75,12 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
             "enum": list(VALID_WOODS),
             "default": "spruce",
         },
+        "roof_material": {
+            "type": "string",
+            "enum": list(VALID_WOODS),
+            "description": "Wood for roof stairs/slabs/gables; defaults to a darker contrasting wood for light walls.",
+            "default": "dark_oak",
+        },
         "foundation_block": {
             "type": "string",
             "enum": list(VALID_FOUNDATIONS),
@@ -73,16 +92,32 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
             "description": "Use 'wood' planks for cabins/lodges/stalls or 'stone' (matching foundation_block) for stone towers.",
             "default": "wood",
         },
+        "wall_mode": {
+            "type": "string",
+            "enum": list(VALID_WALL_MODES),
+            "description": "Use 'enclosed' for 4 walls, 'open_front' for 3 walls, or 'pillars' for open-air pavilions/gazebos.",
+            "default": "enclosed",
+        },
         "window_style": {
             "type": "string",
             "enum": list(VALID_WINDOW_STYLES),
             "default": "framed_panes",
+        },
+        "stripped_logs": {
+            "type": "boolean",
+            "description": "Use stripped_*_log blocks for cleaner structural beams and corner posts.",
+            "default": True,
         },
         "has_chimney": {"type": "boolean", "default": False},
         "snow_roof": {"type": "boolean", "default": False},
         "has_balcony": {
             "type": "boolean",
             "description": "Add an upper wrap-around wooden balcony/ledge with fence railing.",
+            "default": False,
+        },
+        "has_porch": {
+            "type": "boolean",
+            "description": "Add a ground-level front wooden porch deck with railings and lantern posts.",
             "default": False,
         },
     },
@@ -99,12 +134,16 @@ class CabinSpec:
     roof_style: str = "pitched_gable"
     primary_wood: str = "spruce"
     trim_wood: str = "spruce"
+    roof_material: str = "dark_oak"
     foundation_block: str = "cobblestone"
     wall_material: str = "wood"
+    wall_mode: str = "enclosed"
     window_style: str = "framed_panes"
+    stripped_logs: bool = True
     has_chimney: bool = False
     snow_roof: bool = False
     has_balcony: bool = False
+    has_porch: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Return a plain dictionary matching the JSON schema."""
@@ -150,6 +189,12 @@ class CabinSpec:
             "trim_wood",
             VALID_WOODS,
         )
+        default_roof = contrasting_roof_wood(primary_wood)
+        roof_material = _validate_choice(
+            data.get("roof_material", default_roof),
+            "roof_material",
+            VALID_WOODS,
+        )
         foundation_block = _validate_choice(
             data.get("foundation_block", defaults.foundation_block),
             "foundation_block",
@@ -160,10 +205,18 @@ class CabinSpec:
             "wall_material",
             VALID_WALL_MATERIALS,
         )
+        wall_mode = _validate_choice(
+            data.get("wall_mode", defaults.wall_mode),
+            "wall_mode",
+            VALID_WALL_MODES,
+        )
         window_style = _validate_choice(
             data.get("window_style", defaults.window_style),
             "window_style",
             VALID_WINDOW_STYLES,
+        )
+        stripped_logs = _validate_bool(
+            data.get("stripped_logs", defaults.stripped_logs), "stripped_logs"
         )
         has_chimney = _validate_bool(
             data.get("has_chimney", defaults.has_chimney), "has_chimney"
@@ -174,6 +227,9 @@ class CabinSpec:
         has_balcony = _validate_bool(
             data.get("has_balcony", defaults.has_balcony), "has_balcony"
         )
+        has_porch = _validate_bool(
+            data.get("has_porch", defaults.has_porch), "has_porch"
+        )
 
         return cls(
             width=width,
@@ -182,12 +238,16 @@ class CabinSpec:
             roof_style=roof_style,
             primary_wood=primary_wood,
             trim_wood=trim_wood,
+            roof_material=roof_material,
             foundation_block=foundation_block,
             wall_material=wall_material,
+            wall_mode=wall_mode,
             window_style=window_style,
+            stripped_logs=stripped_logs,
             has_chimney=has_chimney,
             snow_roof=snow_roof,
             has_balcony=has_balcony,
+            has_porch=has_porch,
         )
 
 
