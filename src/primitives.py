@@ -443,28 +443,58 @@ def select_radial_anchors(
     z1: int,
     perimeter: set[tuple[int, int]],
 ) -> set[tuple[int, int]]:
-    """Pick symmetric structural pillar anchors on a circular/ring perimeter."""
+    """Pick deterministic, 4-way symmetric pillar anchors on a circular/ring perimeter."""
     cx = (x0 + x1) // 2
     cz = (z0 + z1) // 2
     rx = max(1, (x1 - x0) // 2)
     rz = max(1, (z1 - z0) // 2)
 
-    targets = (
-        (cx - 1, z0),
-        (cx + 1, z0),
-        (cx, z1),
-        (x0, cz),
-        (x1, cz),
-        (cx - int(round(rx * 0.707)), cz - int(round(rz * 0.707))),
-        (cx + int(round(rx * 0.707)), cz - int(round(rz * 0.707))),
-        (cx - int(round(rx * 0.707)), cz + int(round(rz * 0.707))),
-        (cx + int(round(rx * 0.707)), cz + int(round(rz * 0.707))),
-    )
     anchors: set[tuple[int, int]] = set()
-    for tx, tz in targets:
-        nearest = min(perimeter, key=lambda pt: (pt[0] - tx) ** 2 + (pt[1] - tz) ** 2)
+    # Cardinal anchors: frame front entrance (cx +/- 1, z0) + back/side axis ribs
+    for tx, tz in ((cx - 1, z0), (cx + 1, z0), (cx, z1), (x0, cz), (x1, cz)):
+        nearest = min(
+            sorted(perimeter),
+            key=lambda pt: (pt[0] - tx) ** 2 + (pt[1] - tz) ** 2,
+        )
         anchors.add(nearest)
+
+    # Pick one first-quadrant diagonal anchor and mirror across all 4 quadrants
+    quadrant = [
+        (x - cx, z - cz)
+        for (x, z) in sorted(perimeter)
+        if x > cx and z > cz
+    ]
+    if quadrant:
+        dx, dz = min(
+            quadrant,
+            key=lambda d: (abs((d[0] / rx) - (d[1] / rz)), abs(d[0] - d[1]), d[0], d[1]),
+        )
+        for sx in (-1, 1):
+            for sz in (-1, 1):
+                candidate = (cx + sx * dx, cz + sz * dz)
+                if candidate in perimeter:
+                    anchors.add(candidate)
+
     return anchors
+
+
+def resolve_curved_glass(
+    x: int,
+    z: int,
+    perimeter: set[tuple[int, int]],
+    *,
+    pane_ew: str = "minecraft:glass_pane[east=true,west=true]",
+    pane_ns: str = "minecraft:glass_pane[north=true,south=true]",
+    full_glass: str = "minecraft:glass",
+) -> str:
+    """Use full glass on curved/corner cells and glass panes only on straight runs."""
+    straight_ew = (x - 1, z) in perimeter and (x + 1, z) in perimeter
+    straight_ns = (x, z - 1) in perimeter and (x, z + 1) in perimeter
+    if straight_ew and not straight_ns:
+        return pane_ew
+    if straight_ns and not straight_ew:
+        return pane_ns
+    return full_glass
 
 
 def build_masked_platform(
@@ -527,12 +557,13 @@ def build_domed_roof(
     dome_block: str,
     rib_block: str,
     eave_slab_block: str,
+    apex_cap_block: str | None = None,
     overhang: int = 1,
     use_ribs: bool = True,
     oculus_light_block: str | None = None,
     hanging_lantern_block: str | None = None,
 ) -> None:
-    """Build a hollow stepped circular/elliptical dome with optional ribs and lighting."""
+    """Build a hollow stepped circular/elliptical dome with anchored eaves and finial."""
     cx = (x0 + x1) // 2
     cz = (z0 + z1) // 2
     half_span = min(x1 - x0, z1 - z0) // 2
@@ -542,8 +573,10 @@ def build_domed_roof(
             x0 - overhang, x1 + overhang, z0 - overhang, z1 + overhang, "circle"
         )
         inner = footprint_mask(x0, x1, z0, z1, "circle")
+        cardinals = ((1, 0), (-1, 0), (0, 1), (0, -1))
         for x, z in outer - inner:
-            blocks[(x, base_y - 1, z)] = eave_slab_block
+            if any((x + dx, z + dz) in inner for dx, dz in cardinals):
+                blocks[(x, base_y - 1, z)] = eave_slab_block
 
     for step in range(half_span):
         y = base_y + step
@@ -562,7 +595,7 @@ def build_domed_roof(
             blocks[(x, y, z)] = rib_block if is_rib else dome_block
 
     peak_y = base_y + half_span
-    blocks[(cx, peak_y, cz)] = eave_slab_block
+    blocks[(cx, peak_y, cz)] = apex_cap_block or eave_slab_block
     if oculus_light_block is not None and half_span >= 2:
         blocks[(cx, peak_y - 1, cz)] = oculus_light_block
     if hanging_lantern_block is not None and half_span >= 3:

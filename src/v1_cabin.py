@@ -32,6 +32,7 @@ try:
         pick_textured_block,
         place_barrel,
         place_trapdoor_planter,
+        resolve_curved_glass,
         select_radial_anchors,
     )
 except ImportError:
@@ -59,6 +60,7 @@ except ImportError:
         pick_textured_block,
         place_barrel,
         place_trapdoor_planter,
+        resolve_curved_glass,
         select_radial_anchors,
     )
 
@@ -366,6 +368,19 @@ def add_window_framing(
     side_shutters = _shutter_positions(side_win_zs, z_dividers)
     frame_x_wall(rx0, "west", side_win_zs, side_shutters)
     frame_x_wall(rx1, "east", side_win_zs, side_shutters)
+
+    # Add crisp recessed sills under mid-level lookout windows on tall towers
+    if (
+        base_y == 1
+        and layout.spec.stories == 1
+        and layout.spec.wall_height >= 8
+        and (not layout.spec.has_balcony or 5 < layout.balcony_y - 1)
+    ):
+        center_z = (layout.z_start + layout.z_end) // 2
+        blocks[(center_x, 4, layout.z_start)] = mat.slab_top
+        blocks[(center_x, 4, layout.z_end)] = mat.slab_top
+        blocks[(layout.x_start, 4, center_z)] = mat.slab_top
+        blocks[(layout.x_end, 4, center_z)] = mat.slab_top
 
 
 def _add_bay_dividers(
@@ -773,6 +788,26 @@ def add_exterior_details(
             "minecraft:lantern[hanging=true]"
         )
 
+    # Warm interior lanterns near windows/glass so enclosed builds glow naturally
+    if layout.spec.wall_mode == "enclosed":
+        rx0, rx1 = layout.x_start + 1, layout.x_end - 1
+        rz0, rz1 = layout.z_start + 1, layout.z_end - 1
+        center_z = (layout.z_start + layout.z_end) // 2
+        if rx1 - rx0 >= 4 and rz1 - rz0 >= 4:
+            blocks[(rx0 + 1, 1, center_z)] = "minecraft:lantern[hanging=false]"
+            blocks[(rx1 - 1, 1, center_z)] = "minecraft:lantern[hanging=false]"
+            if layout.spec.stories == 2:
+                blocks[(rx0 + 1, layout.second_floor_y + 1, center_z)] = (
+                    "minecraft:lantern[hanging=false]"
+                )
+                blocks[(rx1 - 1, layout.second_floor_y + 1, center_z)] = (
+                    "minecraft:lantern[hanging=false]"
+                )
+            if layout.spec.has_balcony:
+                blocks[(rx0 + 1, layout.balcony_y + 1, center_z)] = (
+                    "minecraft:lantern[hanging=false]"
+                )
+
 
 def add_forge(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
     """Add a blacksmith forge station (hearth, blast furnace, anvil, and cauldron)."""
@@ -868,12 +903,23 @@ def build_shaped_structure(
         if spec.frame_style == "stacked"
         else mat.beam_x
     )
+    def shaped_wall(x: int, y: int, z: int) -> str:
+        if spec.wall_material == "glass":
+            return resolve_curved_glass(
+                x,
+                z,
+                perimeter,
+                pane_ew=mat.glass_pane_ew,
+                pane_ns=mat.glass_pane_ns,
+            )
+        return mat.wall_block(x, y, z)
+
     build_masked_shell(
         blocks,
         perimeter,
         1,
         spec.wall_height,
-        wall_block=mat.wall_block,
+        wall_block=shaped_wall,
         anchor_points=anchors,
         pillar_block=mat.beam_y,
         top_ring_block=mat.roof_planks,
@@ -935,6 +981,7 @@ def build_shaped_structure(
             dome_block=dome_block,
             rib_block=mat.beam_y,
             eave_slab_block=mat.roof_slab_top,
+            apex_cap_block=mat.roof_slab_bottom,
             overhang=layout.roof_overhang,
             use_ribs=(spec.frame_style == "ribs"),
             oculus_light_block="minecraft:shroomlight" if spec.lighting == "warm" else None,
@@ -943,8 +990,20 @@ def build_shaped_structure(
             ),
         )
 
-    # Warm perimeter lanterns + organic corner greenery outside the circle inside the box
+    # Warm interior & exterior lanterns near glass/windows, plus varied corner foliage
     if spec.lighting == "warm":
+        interior = mask - perimeter
+        for lx, lz in (
+            (center_x - 3, center_z - 2),
+            (center_x + 3, center_z - 2),
+            (center_x - 3, center_z + 2),
+            (center_x + 3, center_z + 2),
+            (center_x - 2, center_z),
+            (center_x + 2, center_z),
+        ):
+            if (lx, lz) in interior and (lx, 0, lz) in blocks and blocks[(lx, 0, lz)] != "minecraft:shroomlight":
+                blocks[(lx, 1, lz)] = "minecraft:lantern[hanging=false]"
+
         for lx, lz in (
             (center_x - 1, layout.z_start - 1),
             (center_x + 1, layout.z_start - 1),
@@ -954,27 +1013,37 @@ def build_shaped_structure(
         ):
             blocks[(lx, 1, lz)] = "minecraft:lantern[hanging=false]"
 
-    blocks[(layout.x_end, 1, layout.z_end)] = "minecraft:oak_leaves[persistent=true]"
-    blocks[(layout.x_end, 2, layout.z_end)] = "minecraft:azalea_leaves[persistent=true]"
-    blocks[(layout.x_end - 1, 1, layout.z_end)] = "minecraft:azalea_leaves[persistent=true]"
-    place_barrel(blocks, layout.x_start, 1, layout.z_end)
-    place_barrel(blocks, layout.x_start + 1, 1, layout.z_end)
-    place_trapdoor_planter(
-        blocks,
-        layout.x_start,
-        1,
-        layout.z_start,
-        foliage_block="minecraft:flowering_azalea_leaves[persistent=true]",
-        trapdoor_block=mat.trapdoor("north", open_vertical=True),
-    )
-    place_trapdoor_planter(
-        blocks,
-        layout.x_end,
-        1,
-        layout.z_start,
-        foliage_block="minecraft:azalea_leaves[persistent=true]",
-        trapdoor_block=mat.trapdoor("north", open_vertical=True),
-    )
+    if (layout.x_end, layout.z_end) not in mask:
+        blocks[(layout.x_end, 1, layout.z_end)] = "minecraft:oak_leaves[persistent=true]"
+        blocks[(layout.x_end, 2, layout.z_end)] = "minecraft:azalea_leaves[persistent=true]"
+    if (layout.x_end - 1, layout.z_end) not in mask:
+        blocks[(layout.x_end - 1, 1, layout.z_end)] = "minecraft:flowering_azalea_leaves[persistent=true]"
+    if (layout.x_start, layout.z_end) not in mask:
+        place_barrel(blocks, layout.x_start, 1, layout.z_end)
+    if (layout.x_start + 1, layout.z_end) not in mask:
+        place_barrel(blocks, layout.x_start + 1, 1, layout.z_end)
+
+    front_trap_offset = (0, -1) if layout.z_start - 1 >= 0 else (0, 0)
+    if (layout.x_start, layout.z_start) not in mask:
+        place_trapdoor_planter(
+            blocks,
+            layout.x_start,
+            1,
+            layout.z_start,
+            foliage_block="minecraft:flowering_azalea_leaves[persistent=true]",
+            trapdoor_block=mat.trapdoor("north", open_vertical=True),
+            trapdoor_offset=front_trap_offset,
+        )
+    if (layout.x_end, layout.z_start) not in mask:
+        place_trapdoor_planter(
+            blocks,
+            layout.x_end,
+            1,
+            layout.z_start,
+            foliage_block="minecraft:azalea_leaves[persistent=true]",
+            trapdoor_block=mat.trapdoor("north", open_vertical=True),
+            trapdoor_offset=front_trap_offset,
+        )
 
     return blocks
 
