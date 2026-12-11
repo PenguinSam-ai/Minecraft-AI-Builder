@@ -19,6 +19,16 @@ VALID_FOUNDATIONS = (
 VALID_ROOF_STYLES = ("pitched_gable", "flat_roof", "dome")
 VALID_WINDOW_STYLES = ("framed_panes", "simple_panes", "open")
 VALID_LIGHTING = ("standard", "warm")
+VALID_FURNISHING_STYLES = (
+    "none",
+    "cozy",
+    "bedroom",
+    "library",
+    "workshop",
+    "farmhouse",
+)
+VALID_ACCENT_COLORS = ("red", "brown", "green", "blue", "orange", "white")
+VALID_WING_STYLES = ("none", "side_room", "greenhouse", "workshop", "tower_crown")
 
 MIN_SIZE = 7
 MAX_WIDTH = 17
@@ -133,6 +143,18 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
             "description": "Use 'standard' or 'warm' (extra lanterns and shroomlight floor/ceiling accents).",
             "default": "standard",
         },
+        "furnishing_style": {
+            "type": "string",
+            "enum": list(VALID_FURNISHING_STYLES),
+            "description": "Interior room setup: 'cozy', 'bedroom', 'library', 'workshop', 'farmhouse', or 'none'.",
+            "default": "cozy",
+        },
+        "accent_color": {
+            "type": "string",
+            "enum": list(VALID_ACCENT_COLORS),
+            "description": "Color for interior carpets, beds, and decor accents.",
+            "default": "red",
+        },
         "wall_mode": {
             "type": "string",
             "enum": list(VALID_WALL_MODES),
@@ -166,6 +188,16 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
             "description": "Add a ground-level front wooden porch deck with railings and lantern posts.",
             "default": False,
         },
+        "wing_style": {
+            "type": "string",
+            "enum": list(VALID_WING_STYLES),
+            "description": (
+                "Optional attached wing or stepped crown tier: 'none', 'side_room' (attached study/room wing), "
+                "'greenhouse' (attached glass conservatory wing), 'workshop' (covered side craft/forge annex), "
+                "or 'tower_crown' (stepped upper lantern cupola tier)."
+            ),
+            "default": "none",
+        },
     },
 }
 
@@ -190,12 +222,15 @@ class CabinSpec:
     wall_mode: str = "enclosed"
     window_style: str = "framed_panes"
     lighting: str = "standard"
+    furnishing_style: str = "cozy"
+    accent_color: str = "red"
     stripped_logs: bool = True
     has_chimney: bool = False
     has_forge: bool = False
     snow_roof: bool = False
     has_balcony: bool = False
     has_porch: bool = False
+    wing_style: str = "none"
 
     def to_dict(self) -> dict[str, Any]:
         """Return a plain dictionary matching the JSON schema."""
@@ -305,6 +340,16 @@ class CabinSpec:
             "lighting",
             VALID_LIGHTING,
         )
+        furnishing_style = _validate_choice(
+            data.get("furnishing_style", defaults.furnishing_style),
+            "furnishing_style",
+            VALID_FURNISHING_STYLES,
+        )
+        accent_color = _validate_choice(
+            data.get("accent_color", defaults.accent_color),
+            "accent_color",
+            VALID_ACCENT_COLORS,
+        )
         stripped_logs = _validate_bool(
             data.get("stripped_logs", defaults.stripped_logs), "stripped_logs"
         )
@@ -322,6 +367,11 @@ class CabinSpec:
         )
         has_porch = _validate_bool(
             data.get("has_porch", defaults.has_porch), "has_porch"
+        )
+        wing_style = _validate_choice(
+            data.get("wing_style", defaults.wing_style),
+            "wing_style",
+            VALID_WING_STYLES,
         )
 
         return cls(
@@ -341,12 +391,15 @@ class CabinSpec:
             wall_mode=wall_mode,
             window_style=window_style,
             lighting=lighting,
+            furnishing_style=furnishing_style,
+            accent_color=accent_color,
             stripped_logs=stripped_logs,
             has_chimney=has_chimney,
             has_forge=has_forge,
             snow_roof=snow_roof,
             has_balcony=has_balcony,
             has_porch=has_porch,
+            wing_style=wing_style,
         )
 
 

@@ -24,10 +24,13 @@ try:
         build_pitched_roof,
         build_platform,
         build_railing_ring,
+        build_side_wing,
+        build_stacked_crown,
         build_wall_shell,
         compute_bay_centers,
         compute_bay_dividers,
         footprint_mask,
+        furnish_room_layer,
         mask_perimeter,
         pick_textured_block,
         place_barrel,
@@ -52,10 +55,13 @@ except ImportError:
         build_pitched_roof,
         build_platform,
         build_railing_ring,
+        build_side_wing,
+        build_stacked_crown,
         build_wall_shell,
         compute_bay_centers,
         compute_bay_dividers,
         footprint_mask,
+        furnish_room_layer,
         mask_perimeter,
         pick_textured_block,
         place_barrel,
@@ -170,8 +176,24 @@ class CabinLayout:
         return 2 if self.spec.has_porch else 0
 
     @property
+    def has_east_wing(self) -> bool:
+        return self.spec.shape == "rect" and self.spec.wing_style in (
+            "side_room",
+            "greenhouse",
+            "workshop",
+        )
+
+    @property
+    def wing_depth(self) -> int:
+        return 5 if self.has_east_wing else 0
+
+    @property
     def x_margin(self) -> int:
         return max(self.side_trim_margin, self.balcony_overhang)
+
+    @property
+    def east_margin(self) -> int:
+        return max(self.x_margin, self.wing_depth + self.roof_overhang)
 
     @property
     def z_margin(self) -> int:
@@ -179,7 +201,7 @@ class CabinLayout:
 
     @property
     def total_width(self) -> int:
-        return self.spec.width + (2 * self.x_margin)
+        return self.x_margin + self.spec.width + self.east_margin
 
     @property
     def total_length(self) -> int:
@@ -206,8 +228,18 @@ class CabinLayout:
         return self.roof_base_y + (self.spec.width // 2)
 
     @property
+    def crown_base_y(self) -> int:
+        if self.spec.roof_style == "flat_roof":
+            return self.roof_base_y
+        if self.spec.roof_style == "dome":
+            return max(self.roof_base_y + 1, self.roof_peak_y - 1)
+        return max(self.roof_base_y + 1, self.roof_peak_y - 2)
+
+    @property
     def total_height(self) -> int:
         top_y = self.roof_peak_y
+        if self.spec.wing_style == "tower_crown":
+            top_y = max(top_y, self.crown_base_y + 5)
         if self.spec.has_forge:
             top_y = max(top_y, self.roof_peak_y + 2)
         elif self.spec.has_chimney:
@@ -573,6 +605,11 @@ def add_porch(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
         edge_palette=mat.foundation_palette,
         corner_block=mat.beam_y,
     )
+    entry_xs = (
+        (center_x - 1, center_x, center_x + 1)
+        if layout.spec.width >= 11
+        else (center_x,)
+    )
     build_railing_ring(
         blocks,
         layout.x_start,
@@ -582,8 +619,8 @@ def add_porch(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
         1,
         mat.fence,
         skip_sides=("south",),
+        gap_points=[(ex, porch_z0) for ex in entry_xs],
     )
-    blocks[(center_x, 1, porch_z0)] = AIR
 
     for corner_x in (layout.x_start, layout.x_end):
         blocks[(corner_x, 2, porch_z0)] = mat.fence
@@ -605,7 +642,9 @@ def add_balcony(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> 
         build_platform(blocks, rx0 + 1, rx1 - 1, rz0 + 1, rz1 - 1, by, mat.planks)
 
     # 2-block wrap-around wooden deck extending seamlessly from the recessed walls
-    bx_start, bx_end = layout.x_start - 2, layout.x_end + 2
+    skip_east_wrap = layout.has_east_wing and by <= 6
+    bx_start = layout.x_start - 2
+    bx_end = layout.x_end if skip_east_wrap else layout.x_end + 2
     bz_start, bz_end = layout.z_start - 2, layout.z_end + 2
     for x in range(bx_start, bx_end + 1):
         for z in range(bz_start, bz_end + 1):
@@ -634,8 +673,18 @@ def add_balcony(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> 
             ):
                 blocks[(x, by - 1, z)] = mat.slab_top
 
-    build_railing_ring(blocks, bx_start, bx_end, bz_start, bz_end, by + 1, mat.fence)
-    for lx in (bx_start, bx_end):
+    build_railing_ring(
+        blocks,
+        bx_start,
+        bx_end,
+        bz_start,
+        bz_end,
+        by + 1,
+        mat.fence,
+        skip_sides=("east",) if skip_east_wrap else (),
+    )
+    lx_corners = (bx_start,) if skip_east_wrap else (bx_start, bx_end)
+    for lx in lx_corners:
         for lz in (bz_start, bz_end):
             blocks[(lx, by + 2, lz)] = "minecraft:lantern[hanging=false]"
 
@@ -644,6 +693,7 @@ def add_balcony(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> 
         for y in (by + 1, by + 2):
             if y <= layout.spec.wall_height:
                 blocks[(center_x, y, rz0)] = AIR
+                blocks[(center_x, y, layout.z_start)] = AIR
 
         if by + 2 <= layout.spec.wall_height:
             pane_ew = mat.glass_pane_ew if use_panes else AIR
@@ -707,10 +757,15 @@ def add_exterior_details(
     x_dividers = compute_bay_dividers(layout.x_start, layout.x_end)
     z_dividers = compute_bay_dividers(layout.z_start, layout.z_end)
 
+    wing_z0 = wing_z1 = wing_door_z = -1
+    if layout.has_east_wing:
+        _, wing_z0, wing_z1, wing_door_z, _ = compute_wing_bounds(layout)
+
     # Organic leaf clusters tucked beside exterior corners
-    blocks[(layout.x_end + 1, 1, layout.z_end)] = "minecraft:oak_leaves[persistent=true]"
-    blocks[(layout.x_end + 1, 2, layout.z_end)] = "minecraft:azalea_leaves[persistent=true]"
-    blocks[(layout.x_end + 1, 1, layout.z_end - 1)] = "minecraft:azalea_leaves[persistent=true]"
+    if not layout.has_east_wing or layout.z_end - 1 > wing_z1 + 1:
+        blocks[(layout.x_end + 1, 1, layout.z_end)] = "minecraft:oak_leaves[persistent=true]"
+        blocks[(layout.x_end + 1, 2, layout.z_end)] = "minecraft:azalea_leaves[persistent=true]"
+        blocks[(layout.x_end + 1, 1, layout.z_end - 1)] = "minecraft:azalea_leaves[persistent=true]"
     blocks[(layout.x_end, 1, layout.z_end + 1)] = "minecraft:oak_leaves[persistent=true]"
 
     if not layout.spec.has_porch:
@@ -740,6 +795,7 @@ def add_exterior_details(
         )
     else:
         if x_dividers:
+            south_offset = (0, 1) if layout.z_end + 2 < layout.total_length else (0, 0)
             for dx in x_dividers:
                 place_trapdoor_planter(
                     blocks,
@@ -748,6 +804,7 @@ def add_exterior_details(
                     layout.z_end + 1,
                     foliage_block="minecraft:azalea_leaves[persistent=true]",
                     trapdoor_block=mat.trapdoor("south", open_vertical=True),
+                    trapdoor_offset=south_offset,
                 )
         else:
             place_trapdoor_planter(
@@ -759,7 +816,10 @@ def add_exterior_details(
                 trapdoor_block=mat.trapdoor("south", open_vertical=True),
                 trapdoor_offset=(0, 1),
             )
+        east_offset = (1, 0) if (not layout.has_east_wing and layout.x_end + 2 < layout.total_width) else (0, 0)
         for dz in z_dividers:
+            if layout.has_east_wing and wing_z0 - 1 <= dz <= wing_z1 + 1:
+                continue
             place_trapdoor_planter(
                 blocks,
                 layout.x_end + 1,
@@ -767,6 +827,7 @@ def add_exterior_details(
                 dz,
                 foliage_block="minecraft:oak_leaves[persistent=true]",
                 trapdoor_block=mat.trapdoor("east", open_vertical=True),
+                trapdoor_offset=east_offset,
             )
         if not layout.spec.has_porch:
             for planter_x in (layout.x_start + 1, layout.x_end - 1):
@@ -795,7 +856,8 @@ def add_exterior_details(
         center_z = (layout.z_start + layout.z_end) // 2
         if rx1 - rx0 >= 4 and rz1 - rz0 >= 4:
             blocks[(rx0 + 1, 1, center_z)] = "minecraft:lantern[hanging=false]"
-            blocks[(rx1 - 1, 1, center_z)] = "minecraft:lantern[hanging=false]"
+            if not layout.has_east_wing or center_z != wing_door_z:
+                blocks[(rx1 - 1, 1, center_z)] = "minecraft:lantern[hanging=false]"
             if layout.spec.stories == 2:
                 blocks[(rx0 + 1, layout.second_floor_y + 1, center_z)] = (
                     "minecraft:lantern[hanging=false]"
@@ -822,6 +884,7 @@ def add_forge(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
             stone_block=mat.stone_block(forge_x, 3, forge_z),
             hood_wall_block=mat.chimney_cap,
             facing="north",
+            anchor_z_offset=1,
         )
         blocks[(layout.x_end - 2, 1, forge_z)] = "minecraft:water_cauldron[level=3]"
     else:
@@ -835,6 +898,7 @@ def add_forge(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
             stone_block=mat.stone_block(forge_x, 3, forge_z),
             hood_wall_block=mat.chimney_cap,
             facing="north",
+            anchor_z_offset=-1,
         )
         blocks[(layout.x_end - 2, 1, forge_z)] = "minecraft:water_cauldron[level=3]"
 
@@ -1004,6 +1068,9 @@ def build_shaped_structure(
             if (lx, lz) in interior and (lx, 0, lz) in blocks and blocks[(lx, 0, lz)] != "minecraft:shroomlight":
                 blocks[(lx, 1, lz)] = "minecraft:lantern[hanging=false]"
 
+        # Grounded entrance step and stone plinths for exterior lanterns
+        if spec.wall_mode == "enclosed":
+            blocks[(center_x, 0, layout.z_start - 1)] = mat.planks
         for lx, lz in (
             (center_x - 1, layout.z_start - 1),
             (center_x + 1, layout.z_start - 1),
@@ -1011,6 +1078,7 @@ def build_shaped_structure(
             (layout.x_end + 1, center_z),
             (center_x, layout.z_end + 1),
         ):
+            blocks[(lx, 0, lz)] = mat.stone_block(lx, 0, lz)
             blocks[(lx, 1, lz)] = "minecraft:lantern[hanging=false]"
 
     if (layout.x_end, layout.z_end) not in mask:
@@ -1045,7 +1113,199 @@ def build_shaped_structure(
             trapdoor_offset=front_trap_offset,
         )
 
+    if spec.furnishing_style != "none" and spec.wall_mode != "pillars":
+        interior = mask - perimeter
+        blocked = {(center_x, z) for z in range(layout.z_start, center_z)}
+        if spec.stories == 2:
+            blocked.update(
+                {
+                    (center_x, layout.z_end - 1),
+                    (center_x, layout.z_end - 2),
+                }
+            )
+        furnish_room_layer(
+            blocks,
+            interior,
+            blocked,
+            0,
+            style=spec.furnishing_style,
+            accent_color=spec.accent_color,
+            center_x=center_x,
+            center_z=center_z,
+            is_upper_floor=False,
+        )
+        if spec.wing_style == "tower_crown":
+            add_stacked_crown(blocks, layout, mat)
+
+        if spec.stories == 2:
+            furnish_room_layer(
+                blocks,
+                interior,
+                blocked,
+                layout.second_floor_y,
+                style=spec.furnishing_style,
+                accent_color=spec.accent_color,
+                center_x=center_x,
+                center_z=center_z,
+                is_upper_floor=True,
+            )
+
+    if spec.wing_style == "tower_crown" and (spec.furnishing_style == "none" or spec.wall_mode == "pillars"):
+        add_stacked_crown(blocks, layout, mat)
+
     return blocks
+
+
+def compute_wing_bounds(layout: CabinLayout) -> tuple[int, int, int, int, int]:
+    """Compute (wing_x1, wing_z0, wing_z1, door_z, wing_wall_top_y) for an east wing."""
+    wing_x1 = layout.x_end + layout.wing_depth
+    wing_z0 = layout.z_start + 1
+    if layout.spec.length <= 7:
+        wing_z1 = layout.z_end - 1
+        door_z = wing_z0 + 1
+    else:
+        span = min(layout.spec.length - 3, max(4, (layout.spec.length // 2) + 1))
+        if span % 2 == 1:
+            span -= 1
+        wing_z1 = min(layout.z_end - 1, wing_z0 + max(4, span))
+        door_z = min((wing_z0 + wing_z1) // 2, layout.z_end - 4)
+
+    if layout.spec.stories == 2:
+        wing_wall_top_y = min(layout.spec.wall_height - 2, max(4, layout.second_floor_y))
+    elif layout.spec.has_balcony:
+        wing_wall_top_y = min(layout.spec.wall_height, max(3, layout.balcony_y - 2))
+    else:
+        wing_wall_top_y = layout.spec.wall_height
+
+    return wing_x1, wing_z0, wing_z1, door_z, wing_wall_top_y
+
+
+def add_side_wing(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
+    """Build an attached east-side architectural wing using modular primitives."""
+    wing_x1, wing_z0, wing_z1, door_z, wing_wall_top_y = compute_wing_bounds(layout)
+    wing_wall = (
+        mat.foundation_palette[0]
+        if layout.spec.wall_material == "stone"
+        else mat.planks
+    )
+    build_side_wing(
+        blocks,
+        main_x_end=layout.x_end,
+        wing_x1=wing_x1,
+        z0=wing_z0,
+        z1=wing_z1,
+        wall_top_y=wing_wall_top_y,
+        door_z=door_z,
+        wing_style=layout.spec.wing_style,
+        stories=layout.spec.stories,
+        floor_block=mat.planks,
+        foundation_palette=mat.foundation_palette,
+        wall_block=wing_wall,
+        pillar_block=mat.beam_y,
+        beam_x=mat.beam_x,
+        beam_z=mat.beam_z,
+        roof_slab_bottom=mat.roof_slab_bottom,
+        roof_planks=mat.roof_planks,
+        stair_west=mat.stair_west,
+        fence_block=mat.fence,
+        trapdoor_east=mat.trapdoor("east", open_vertical=True),
+        accent_color=layout.spec.accent_color,
+        furnishing_style=layout.spec.furnishing_style,
+        lighting=layout.spec.lighting,
+    )
+
+
+def add_stacked_crown(
+    blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
+) -> None:
+    """Build a stepped cupola/lantern crown anchored cleanly above the main roof."""
+    center_x = (layout.x_start + layout.x_end) // 2
+    center_z = (layout.z_start + layout.z_end) // 2
+    half_span = 2 if min(layout.spec.width, layout.spec.length) >= 9 else 1
+    crown_wall = (
+        mat.foundation_palette[0]
+        if layout.spec.wall_material == "stone"
+        else mat.planks
+    )
+    build_stacked_crown(
+        blocks,
+        center_x=center_x,
+        center_z=center_z,
+        crown_base_y=layout.crown_base_y,
+        anchor_y=layout.roof_base_y,
+        half_span=half_span,
+        floor_block=mat.planks,
+        pillar_block=mat.beam_y,
+        beam_x=mat.beam_x,
+        beam_z=mat.beam_z,
+        fence_block=mat.fence,
+        wall_block=crown_wall,
+        roof_planks=mat.roof_planks,
+        roof_slab_bottom=mat.roof_slab_bottom,
+        use_glass=(layout.spec.wall_material == "glass"),
+    )
+
+
+def add_interior_furnishings(blocks: BlockGrid, layout: CabinLayout) -> None:
+    """Furnish ground and optional upper-story rooms while keeping paths clear."""
+    if layout.spec.furnishing_style == "none" or layout.spec.wall_mode == "pillars":
+        return
+
+    rx0, rx1 = layout.x_start + 1, layout.x_end - 1
+    rz0, rz1 = layout.z_start + 1, layout.z_end - 1
+    ix0, ix1 = rx0 + 1, rx1 - 1
+    iz0, iz1 = rz0 + 1, rz1 - 1
+    if ix1 < ix0 or iz1 < iz0:
+        return
+
+    center_x = (layout.x_start + layout.x_end) // 2
+    center_z = (layout.z_start + layout.z_end) // 2
+    floor_cells = {
+        (x, z) for x in range(ix0, ix1 + 1) for z in range(iz0, iz1 + 1)
+    }
+
+    blocked = {(center_x, z) for z in range(rz0, center_z)}
+    if layout.spec.has_chimney or layout.spec.has_forge:
+        blocked.add((layout.x_start + 1, layout.z_end - 1))
+        if layout.spec.has_forge:
+            blocked.add((layout.x_start + 2, layout.z_end - 1))
+    if layout.spec.stories == 2:
+        blocked.update({(rx1 - 1, rz1 - 1), (rx1 - 1, rz1 - 2)})
+    if layout.has_east_wing:
+        _, _, _, wing_door_z, _ = compute_wing_bounds(layout)
+        blocked.update({(rx1 - 1, wing_door_z), (rx1, wing_door_z)})
+
+    furnish_room_layer(
+        blocks,
+        floor_cells,
+        blocked,
+        0,
+        style=layout.spec.furnishing_style,
+        accent_color=layout.spec.accent_color,
+        center_x=center_x,
+        center_z=center_z,
+        is_upper_floor=False,
+    )
+
+    if layout.spec.stories == 2:
+        upper_blocked = {
+            (rx1 - 1, rz1 - 1),
+            (rx1 - 1, rz1 - 2),
+            (rx1 - 2, rz1 - 1),
+        }
+        if layout.spec.has_chimney or layout.spec.has_forge:
+            upper_blocked.add((layout.x_start + 1, layout.z_end - 1))
+        furnish_room_layer(
+            blocks,
+            floor_cells,
+            upper_blocked,
+            layout.second_floor_y,
+            style=layout.spec.furnishing_style,
+            accent_color=layout.spec.accent_color,
+            center_x=center_x,
+            center_z=center_z,
+            is_upper_floor=True,
+        )
 
 
 def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
@@ -1076,11 +1336,19 @@ def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
 
     add_exterior_details(blocks, layout, materials)
 
+    if layout.has_east_wing:
+        add_side_wing(blocks, layout, materials)
+
+    if spec.wing_style == "tower_crown":
+        add_stacked_crown(blocks, layout, materials)
+
     if spec.has_forge:
         add_forge(blocks, layout, materials)
 
     if spec.has_chimney or spec.has_forge:
         add_chimney(blocks, layout, materials)
+
+    add_interior_furnishings(blocks, layout)
 
     return blocks, layout
 

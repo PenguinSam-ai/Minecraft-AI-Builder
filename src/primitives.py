@@ -183,11 +183,15 @@ def build_railing_ring(
     rail_block: str,
     *,
     skip_sides: Iterable[str] = (),
+    gap_points: Iterable[tuple[int, int]] = (),
 ) -> None:
-    """Place a 1-block-tall perimeter railing around a deck or parapet."""
+    """Place a 1-block-tall perimeter railing around a deck, leaving ``gap_points`` open."""
     skipped = set(skip_sides)
+    gaps = set(gap_points)
     for x in range(x0, x1 + 1):
         for z in range(z0, z1 + 1):
+            if (x, z) in gaps:
+                continue
             on_north = z == z0 and "north" not in skipped
             on_south = z == z1 and "south" not in skipped
             on_west = x == x0 and "west" not in skipped
@@ -370,9 +374,10 @@ def build_interior_floor_with_ladder(
         blocks[(ladder_x, y, ladder_z)] = f"minecraft:ladder[facing={ladder_facing}]"
 
     if rail_block is not None:
-        for rx, rz in ((ladder_x - 1, ladder_z), (ladder_x, ladder_z - 1)):
-            if ix0 <= rx <= ix1 and iz0 <= rz <= iz1:
-                blocks[(rx, floor_y + 1, rz)] = rail_block
+        # Guard the side of the hatch while keeping the north step-off open
+        rx, rz = ladder_x - 1, ladder_z
+        if ix0 <= rx <= ix1 and iz0 <= rz <= iz1:
+            blocks[(rx, floor_y + 1, rz)] = rail_block
 
 
 def build_forge_station(
@@ -384,14 +389,21 @@ def build_forge_station(
     stone_block: str,
     hood_wall_block: str,
     facing: str = "north",
+    anchor_z_offset: int = 1,
 ) -> None:
-    """Place a compact blacksmith hearth (campfire, blast furnace, hood, and anvil)."""
+    """Place an anchored blacksmith hearth (campfire, blast furnace, hood, and anvil)."""
     blocks[(x, y, z)] = "minecraft:campfire[lit=true,signal_fire=false,waterlogged=false]"
     blocks[(x + 1, y, z)] = f"minecraft:blast_furnace[facing={facing},lit=true]"
     blocks[(x, y + 1, z)] = AIR
     blocks[(x + 1, y + 1, z)] = AIR
     blocks[(x, y + 2, z)] = stone_block
     blocks[(x + 1, y + 2, z)] = hood_wall_block
+    if anchor_z_offset != 0:
+        back_z = z + anchor_z_offset
+        blocks[(x, y + 2, back_z)] = stone_block
+        blocks[(x + 1, y + 2, back_z)] = stone_block
+        blocks[(x, y + 3, back_z)] = hood_wall_block
+        blocks[(x + 1, y + 3, back_z)] = hood_wall_block
     blocks[(x + 2, y, z)] = "minecraft:anvil[facing=east]"
 
 
@@ -600,3 +612,426 @@ def build_domed_roof(
         blocks[(cx, peak_y - 1, cz)] = oculus_light_block
     if hanging_lantern_block is not None and half_span >= 3:
         blocks[(cx, peak_y - 2, cz)] = hanging_lantern_block
+
+
+def furnish_room_layer(
+    blocks: BlockGrid,
+    floor_cells: set[tuple[int, int]],
+    blocked_cells: set[tuple[int, int]],
+    floor_y: int,
+    *,
+    style: str,
+    accent_color: str = "red",
+    center_x: int,
+    center_z: int,
+    is_upper_floor: bool = False,
+) -> None:
+    """Furnish an interior room layer while keeping doors, ladders, and walkways clear."""
+    if style == "none" or not floor_cells:
+        return
+
+    y = floor_y + 1
+    available: set[tuple[int, int]] = {
+        (x, z)
+        for (x, z) in floor_cells - blocked_cells
+        if blocks.get((x, y, z), AIR) == AIR
+    }
+
+    def try_place(x: int, z: int, block: str, *, top_block: str | None = None) -> bool:
+        if (x, z) not in available:
+            return False
+        blocks[(x, y, z)] = block
+        available.remove((x, z))
+        if top_block is not None and blocks.get((x, y + 1, z), AIR) == AIR:
+            blocks[(x, y + 1, z)] = top_block
+        return True
+
+    def place_from(
+        candidates: list[tuple[int, int]],
+        block: str,
+        *,
+        top_block: str | None = None,
+    ) -> bool:
+        for cx, cz in candidates:
+            if try_place(cx, cz, block, top_block=top_block):
+                return True
+        return False
+
+    def place_bed(candidates: list[tuple[int, int]], facing: str = "south") -> bool:
+        dx, dz = {"south": (0, -1), "north": (0, 1), "east": (-1, 0), "west": (1, 0)}[facing]
+        for hx, hz in candidates:
+            fx, fz = hx + dx, hz + dz
+            if (hx, hz) in available and (fx, fz) in available:
+                blocks[(hx, y, hz)] = f"minecraft:{accent_color}_bed[facing={facing},part=head,occupied=false]"
+                blocks[(fx, y, fz)] = f"minecraft:{accent_color}_bed[facing={facing},part=foot,occupied=false]"
+                available.remove((hx, hz))
+                available.remove((fx, fz))
+                return True
+        return False
+
+    # Partition open edge-hugging cells by quadrant (furthest from center first)
+    edge_cells = sorted(
+        (
+            (x, z)
+            for (x, z) in available
+            if abs(x - center_x) >= 2 or abs(z - center_z) >= 2
+        ),
+        key=lambda pt: (-((pt[0] - center_x) ** 2 + (pt[1] - center_z) ** 2), pt[1], pt[0]),
+    )
+    left_front = [c for c in edge_cells if c[0] < center_x and c[1] <= center_z]
+    right_front = [c for c in edge_cells if c[0] > center_x and c[1] <= center_z]
+    left_back = [c for c in edge_cells if c[0] < center_x and c[1] > center_z]
+    right_back = [c for c in edge_cells if c[0] > center_x and c[1] > center_z]
+    back_cells = [c for c in edge_cells if c[1] > center_z]
+
+    if is_upper_floor:
+        place_bed(left_back + back_cells, facing="south")
+        place_from(left_back + back_cells, "minecraft:bookshelf", top_block="minecraft:lantern[hanging=false]")
+        place_from(left_front, "minecraft:lectern[facing=south,has_book=false,powered=false]")
+        place_from(left_front, "minecraft:bookshelf", top_block="minecraft:potted_azalea_bush")
+        place_from(right_front, "minecraft:chest[facing=west,type=single,waterlogged=false]")
+        place_from(right_back + right_front, "minecraft:barrel[facing=up,open=false]", top_block="minecraft:potted_fern")
+    elif style == "workshop":
+        place_from(left_front + left_back, "minecraft:crafting_table")
+        place_from(left_front + left_back, "minecraft:smithing_table")
+        place_from(left_back + back_cells, "minecraft:blast_furnace[facing=east,lit=true]")
+        place_from(right_front + right_back, "minecraft:chest[facing=west,type=single,waterlogged=false]")
+        place_from(right_back + right_front, "minecraft:barrel[facing=up,open=false]", top_block="minecraft:lantern[hanging=false]")
+    elif style == "library":
+        for _ in range(3):
+            place_from(left_back + left_front, "minecraft:bookshelf")
+            place_from(right_back + right_front, "minecraft:bookshelf")
+        place_from(back_cells, "minecraft:lectern[facing=north,has_book=false,powered=false]")
+        place_from(left_front + right_front, "minecraft:enchanting_table")
+        place_from(right_front + left_front, "minecraft:barrel[facing=up,open=false]", top_block="minecraft:potted_fern")
+    elif style == "farmhouse":
+        place_from(left_front + left_back, "minecraft:smoker[facing=east,lit=true]")
+        place_from(left_front + left_back, "minecraft:furnace[facing=east,lit=true]")
+        place_from(left_back + left_front, "minecraft:crafting_table")
+        place_from(right_front + right_back, "minecraft:chest[facing=west,type=single,waterlogged=false]")
+        place_from(right_front + right_back, "minecraft:barrel[facing=up,open=false]", top_block="minecraft:potted_fern")
+        place_from(back_cells + right_back, "minecraft:bookshelf", top_block="minecraft:lantern[hanging=false]")
+    elif style == "bedroom":
+        place_bed(left_back + back_cells + right_back, facing="south")
+        place_from(left_back + back_cells, "minecraft:bookshelf", top_block="minecraft:lantern[hanging=false]")
+        place_from(right_front + left_front, "minecraft:chest[facing=west,type=single,waterlogged=false]")
+        place_from(left_front + right_back, "minecraft:barrel[facing=up,open=false]", top_block="minecraft:potted_azalea_bush")
+    else:  # "cozy"
+        place_bed(back_cells + left_back + right_back, facing="south")
+        place_from(left_front + left_back, "minecraft:crafting_table")
+        place_from(left_front + left_back, "minecraft:furnace[facing=east,lit=true]")
+        place_from(right_front + right_back, "minecraft:chest[facing=west,type=single,waterlogged=false]")
+        place_from(right_back + back_cells, "minecraft:bookshelf", top_block="minecraft:potted_azalea_bush")
+        place_from(right_front + left_back, "minecraft:barrel[facing=up,open=false]", top_block="minecraft:lantern[hanging=false]")
+
+    # Central patterned carpet rug over remaining open floor cells (keep shroomlights uncovered)
+    rug_span = 1 if len(floor_cells) < 40 else 2
+    for x in range(center_x - rug_span, center_x + rug_span + 1):
+        for z in range(center_z - 1, center_z + 2):
+            if (x, z) not in available:
+                continue
+            if blocks.get((x, floor_y, z)) == "minecraft:shroomlight":
+                continue
+            is_center_stripe = x == center_x and z == center_z
+            carpet = "minecraft:white_carpet" if is_center_stripe else f"minecraft:{accent_color}_carpet"
+            blocks[(x, y, z)] = carpet
+
+
+def build_side_wing(
+    blocks: BlockGrid,
+    *,
+    main_x_end: int,
+    wing_x1: int,
+    z0: int,
+    z1: int,
+    wall_top_y: int,
+    door_z: int,
+    wing_style: str,
+    stories: int,
+    floor_block: str,
+    foundation_palette: tuple[str, ...],
+    wall_block: str,
+    pillar_block: str,
+    beam_x: str,
+    beam_z: str,
+    roof_slab_bottom: str,
+    roof_planks: str,
+    stair_west: str,
+    fence_block: str,
+    trapdoor_east: str,
+    accent_color: str = "red",
+    furnishing_style: str = "cozy",
+    lighting: str = "standard",
+) -> None:
+    """Attach an east-side architectural wing (side_room, greenhouse, or workshop) with connecting archway."""
+    build_platform(
+        blocks,
+        main_x_end,
+        wing_x1,
+        z0,
+        z1,
+        0,
+        floor_block,
+        edge_palette=foundation_palette,
+        corner_block=foundation_palette[0],
+    )
+    # Keep the shared join line under the threshold floored with interior planks
+    for z in range(z0 + 1, z1):
+        blocks[(main_x_end, 0, z)] = floor_block
+    blocks[(main_x_end - 1, 0, door_z)] = floor_block
+
+    # Corner & join pillars plus horizontal plate beams
+    for px in (main_x_end, wing_x1):
+        for pz in (z0, z1):
+            for y in range(1, wall_top_y + 1):
+                blocks[(px, y, pz)] = pillar_block
+    for x in range(main_x_end + 1, wing_x1):
+        blocks[(x, wall_top_y, z0)] = beam_x
+        blocks[(x, wall_top_y, z1)] = beam_x
+    for z in range(z0 + 1, z1):
+        blocks[(wing_x1, wall_top_y, z)] = beam_z
+
+    # Wing perimeter walls
+    mid_x = (main_x_end + wing_x1) // 2
+    mid_z = (z0 + z1) // 2
+    for y in range(1, wall_top_y):
+        for x in range(main_x_end + 1, wing_x1):
+            for z in (z0, z1):
+                if wing_style == "greenhouse":
+                    blocks[(x, y, z)] = (
+                        pick_textured_block(x, y, z, foundation_palette)
+                        if y == 1
+                        else "minecraft:glass"
+                    )
+                elif wing_style == "workshop":
+                    if y == 2 and x == mid_x:
+                        blocks[(x, y, z)] = "minecraft:glass_pane[east=true,west=true]"
+                    else:
+                        blocks[(x, y, z)] = (
+                            pick_textured_block(x, y, z, foundation_palette)
+                            if y == 1
+                            else wall_block
+                        )
+                else:  # side_room
+                    if y >= 2 and wall_top_y >= 4 and y < wall_top_y - 1 and x == mid_x:
+                        blocks[(x, y, z)] = "minecraft:glass_pane[east=true,west=true]"
+                    elif y == 2 and wall_top_y == 3 and x == mid_x:
+                        blocks[(x, y, z)] = "minecraft:glass_pane[east=true,west=true]"
+                    else:
+                        blocks[(x, y, z)] = wall_block
+
+        for z in range(z0 + 1, z1):
+            if wing_style == "greenhouse":
+                blocks[(wing_x1, y, z)] = (
+                    pick_textured_block(wing_x1, y, z, foundation_palette)
+                    if y == 1
+                    else "minecraft:glass"
+                )
+            elif wing_style == "workshop":
+                # Leave east forge/workshop bay open-air for walk-in yard access
+                if y == wall_top_y - 1 and z in (z0 + 1, z1 - 1):
+                    blocks[(wing_x1, y, z)] = fence_block
+            else:  # side_room
+                if y >= 2 and (y == 2 or y < wall_top_y - 1) and abs(z - mid_z) <= 1 and (z1 - z0 >= 6 or z == mid_z):
+                    blocks[(wing_x1, y, z)] = "minecraft:glass_pane[north=true,south=true]"
+                else:
+                    blocks[(wing_x1, y, z)] = wall_block
+
+    # Open framed archway connecting the main interior cleanly to the wing
+    arch_height = 2 if wall_top_y <= 3 else 3
+    for y in range(1, arch_height + 1):
+        blocks[(main_x_end - 2, y, door_z)] = AIR
+        blocks[(main_x_end - 1, y, door_z)] = AIR
+        blocks[(main_x_end, y, door_z)] = AIR
+        blocks[(main_x_end + 1, y, door_z)] = AIR
+    if wall_top_y > arch_height:
+        blocks[(main_x_end - 1, arch_height + 1, door_z)] = wall_block
+        blocks[(main_x_end, arch_height + 1, door_z)] = beam_z
+
+    # Wing roof (conservatory glass roof for greenhouse; sloped shed roof for rooms/workshops)
+    if wing_style == "greenhouse":
+        for x in range(main_x_end + 1, wing_x1 + 2):
+            for z in range(z0 - 1, z1 + 2):
+                is_eave = x == wing_x1 + 1 or z in (z0 - 1, z1 + 1)
+                if is_eave:
+                    blocks[(x, wall_top_y + 1, z)] = roof_slab_bottom
+                else:
+                    blocks[(x, wall_top_y + 1, z)] = "minecraft:glass"
+        for x in range(main_x_end + 1, wing_x1):
+            for z in range(z0 + 1, z1):
+                blocks[(x, wall_top_y + 2, z)] = roof_slab_bottom
+    else:
+        has_stepped_pitch = stories == 2
+        inner_y = wall_top_y + (2 if has_stepped_pitch else 1)
+        for z in range(z0 - 1, z1 + 2):
+            for x in range(main_x_end + 1, wing_x1 + 2):
+                if x <= main_x_end + 2:
+                    blocks[(x, inner_y, z)] = (
+                        roof_slab_bottom if z in (z0 - 1, z1 + 1) else roof_planks
+                    )
+                    if has_stepped_pitch and z in (z0, z1):
+                        blocks[(x, wall_top_y + 1, z)] = wall_block
+                elif x <= wing_x1 - 1:
+                    blocks[(x, wall_top_y + 1, z)] = stair_west
+                else:
+                    blocks[(x, wall_top_y + 1, z)] = roof_slab_bottom
+
+    # Wing interior layout & warm lighting
+    if wing_style == "greenhouse":
+        for z in (z0 + 1, z1 - 1):
+            for x in range(main_x_end + 1, wing_x1):
+                if (x, z) == (main_x_end + 1, door_z):
+                    continue
+                blocks[(x, 1, z)] = "minecraft:moss_block"
+                top_plant = (
+                    "minecraft:flowering_azalea"
+                    if (x + z) % 2 == 0
+                    else "minecraft:azalea_leaves[persistent=true]"
+                )
+                blocks[(x, 2, z)] = top_plant
+        blocks[(wing_x1 - 1, 1, z0 + 1)] = "minecraft:composter[level=5]"
+        blocks[(wing_x1 - 1, 2, z0 + 1)] = "minecraft:lantern[hanging=false]"
+        if lighting == "warm":
+            blocks[(mid_x, 0, mid_z)] = "minecraft:shroomlight"
+    elif wing_style == "workshop":
+        blocks[(wing_x1 - 1, 1, z0 + 1)] = "minecraft:anvil[facing=north]"
+        blocks[(main_x_end + 2, 1, z0 + 1)] = "minecraft:smithing_table"
+        blocks[(main_x_end + 2, 1, z1 - 1)] = "minecraft:crafting_table"
+        place_barrel(blocks, wing_x1 - 1, 1, z1 - 1)
+        blocks[(wing_x1 - 1, 2, z1 - 1)] = "minecraft:lantern[hanging=false]"
+        if lighting == "warm":
+            blocks[(mid_x, 0, mid_z)] = "minecraft:shroomlight"
+    else:  # side_room
+        wing_floor = {
+            (x, z)
+            for x in range(main_x_end + 1, wing_x1)
+            for z in range(z0 + 1, z1)
+        }
+        wing_blocked = {(main_x_end + 1, door_z)}
+        room_style = (
+            "library"
+            if furnishing_style == "library"
+            else "bedroom"
+            if furnishing_style in ("cozy", "farmhouse", "none")
+            else furnishing_style
+        )
+        furnish_room_layer(
+            blocks,
+            wing_floor,
+            wing_blocked,
+            0,
+            style=room_style,
+            accent_color=accent_color,
+            center_x=mid_x,
+            center_z=mid_z,
+            is_upper_floor=False,
+        )
+        if lighting == "warm":
+            blocks[(mid_x, 0, mid_z)] = "minecraft:shroomlight"
+
+    # Wing exterior planter & eave lantern
+    if wing_style == "side_room":
+        place_trapdoor_planter(
+            blocks,
+            wing_x1 + 1,
+            1,
+            mid_z,
+            foliage_block="minecraft:flowering_azalea_leaves[persistent=true]",
+            trapdoor_block=trapdoor_east,
+            trapdoor_offset=(0, 0),
+        )
+    if blocks.get((wing_x1 + 1, wall_top_y, mid_z), AIR) == AIR:
+        blocks[(wing_x1 + 1, wall_top_y, mid_z)] = "minecraft:lantern[hanging=true]"
+
+
+def build_stacked_crown(
+    blocks: BlockGrid,
+    *,
+    center_x: int,
+    center_z: int,
+    crown_base_y: int,
+    anchor_y: int,
+    half_span: int,
+    floor_block: str,
+    pillar_block: str,
+    beam_x: str,
+    beam_z: str,
+    fence_block: str,
+    wall_block: str,
+    roof_planks: str,
+    roof_slab_bottom: str,
+    use_glass: bool = False,
+) -> None:
+    """Build a stepped upper cupola/lantern crown tier anchored cleanly into the main roof."""
+    cx0, cx1 = center_x - half_span, center_x + half_span
+    cz0, cz1 = center_z - half_span, center_z + half_span
+
+    # Anchor piers downward from collar corners into the roof structure so nothing floats
+    for px in (cx0, cx1):
+        for pz in (cz0, cz1):
+            for y in range(anchor_y, crown_base_y):
+                blocks[(px, y, pz)] = pillar_block
+
+    build_platform(
+        blocks,
+        cx0,
+        cx1,
+        cz0,
+        cz1,
+        crown_base_y,
+        floor_block,
+        edge_block=roof_planks,
+        corner_block=pillar_block,
+    )
+    blocks[(center_x, crown_base_y, center_z)] = "minecraft:shroomlight"
+
+    # Cupola corner posts & top beams
+    build_corner_pillars(
+        blocks,
+        cx0,
+        cx1,
+        cz0,
+        cz1,
+        crown_base_y + 1,
+        crown_base_y + 3,
+        pillar_block,
+    )
+    build_beam_frame(
+        blocks,
+        cx0,
+        cx1,
+        cz0,
+        cz1,
+        crown_base_y + 3,
+        beam_x=beam_x,
+        beam_z=beam_z,
+        corner_block=pillar_block,
+    )
+
+    # Low parapet waist + lookout / glass gallery
+    for x in range(cx0, cx1 + 1):
+        for z in range(cz0, cz1 + 1):
+            if (x in (cx0, cx1)) and (z in (cz0, cz1)):
+                continue
+            if x not in (cx0, cx1) and z not in (cz0, cz1):
+                continue
+            blocks[(x, crown_base_y + 1, z)] = (
+                "minecraft:glass" if use_glass else fence_block
+            )
+            if use_glass:
+                blocks[(x, crown_base_y + 2, z)] = "minecraft:glass"
+            elif x == center_x or z == center_z:
+                blocks[(x, crown_base_y + 2, z)] = AIR
+            else:
+                blocks[(x, crown_base_y + 2, z)] = wall_block
+
+    # Stepped pagoda/cupola cap with overhanging slab eaves and warm hanging lantern
+    blocks[(center_x, crown_base_y + 2, center_z)] = "minecraft:lantern[hanging=true]"
+    for x in range(cx0 - 1, cx1 + 2):
+        for z in range(cz0 - 1, cz1 + 2):
+            is_outer = x in (cx0 - 1, cx1 + 1) or z in (cz0 - 1, cz1 + 1)
+            blocks[(x, crown_base_y + 4, z)] = (
+                roof_slab_bottom if is_outer else roof_planks
+            )
+    blocks[(center_x, crown_base_y + 5, center_z)] = roof_slab_bottom
+

@@ -23,14 +23,17 @@ try:
         MIN_STORIES,
         MIN_WALL_HEIGHT,
         CabinSpec,
+        VALID_ACCENT_COLORS,
         VALID_FOUNDATIONS,
         VALID_FRAME_STYLES,
+        VALID_FURNISHING_STYLES,
         VALID_LIGHTING,
         VALID_ROOF_STYLES,
         VALID_SHAPES,
         VALID_WALL_MATERIALS,
         VALID_WALL_MODES,
         VALID_WINDOW_STYLES,
+        VALID_WING_STYLES,
         VALID_WOODS,
         contrasting_roof_wood,
     )
@@ -48,14 +51,17 @@ except ImportError:
         MIN_STORIES,
         MIN_WALL_HEIGHT,
         CabinSpec,
+        VALID_ACCENT_COLORS,
         VALID_FOUNDATIONS,
         VALID_FRAME_STYLES,
+        VALID_FURNISHING_STYLES,
         VALID_LIGHTING,
         VALID_ROOF_STYLES,
         VALID_SHAPES,
         VALID_WALL_MATERIALS,
         VALID_WALL_MODES,
         VALID_WINDOW_STYLES,
+        VALID_WING_STYLES,
         VALID_WOODS,
         contrasting_roof_wood,
     )
@@ -69,13 +75,15 @@ SYSTEM_PROMPT = f"""You convert plain-English Minecraft building descriptions in
 Rules:
 1. Reply with ONLY valid JSON (no markdown code fences, no extra text or explanations).
 2. Use only the allowed keys and valid options listed below.
-3. For any detail the user does not specify, use the default value.
+3. Honor every explicit detail in the user's prompt (materials, shape, wings/tiers, porch/balcony/chimney, lighting, interior style, colors). When details are left open or the prompt is broad/atmospheric (e.g. "cozy woodland sanctuary"), make cohesive, authentic aesthetic choices rather than returning an unadorned 9x9 box.
 4. Keep "width" as an odd integer between {MIN_SIZE} and {MAX_WIDTH}, "length" as an odd integer between {MIN_SIZE} and {MAX_LENGTH}, "stories" as 1 or 2, "radius" as 0 (for rect) or {MIN_RADIUS}-{MAX_RADIUS} (for circle/ring), and "wall_height" between {MIN_WALL_HEIGHT} and {MAX_WALL_HEIGHT}.
 5. For circular, round, dome, lighthouse, or ring bases, set "shape": "circle" or "ring", set "radius" (e.g. 5 for 11x11), choose "frame_style" ("ribs" for glass/domed bases, "stacked" for lighthouses/tiered towers, "post_beam" otherwise), and use "roof_style": "dome" (or "flat_roof" if requested).
 6. For glass structures (greenhouses, observatories, glass bases), set "wall_material": "glass" and pair with a contrasting wood frame ("trim_wood" and "roof_material"). Set "lighting": "warm" when warm lighting, lanterns, or glowing accents are mentioned.
 7. For watchtowers or towers, use a compact footprint (e.g. 7x7), taller "wall_height" (10-14), "wall_material": "stone" when stone/cobblestone is requested, and "has_balcony": true when a balcony or lookout ledge is mentioned.
 8. Use "wall_mode": "pillars" for open-air pavilions/gazebos, "open_front" for 3-walled open-front builds, and "has_porch": true when a front porch or veranda is mentioned.
-9. For two-story houses/farmhouses/manors, set "stories": 2, "wall_height": 8, and scale footprint (e.g. 13x11 to 15x13). For barns/storage halls, use longer footprints (e.g. 13x17). For blacksmiths/workshops/forges, set "has_forge": true and "has_chimney": true.
+9. For two-story houses/farmhouses/manors/villas, set "stories": 2, "wall_height": 8, and scale footprint (e.g. 13x11 to 15x13). For barns/storage halls, use longer footprints (e.g. 13x17). For blacksmiths/workshops/forges, set "has_forge": true and "has_chimney": true.
+10. Set "wing_style" to compose attached wings or stepped upper tiers: "greenhouse" for an attached glass conservatory wing, "side_room" for an attached study/bedroom/annex wing, "workshop" for an attached craft/forge annex, "tower_crown" for a stepped upper cupola/turret tier, or "none" otherwise.
+11. Set "furnishing_style" ("cozy", "bedroom", "library", "workshop", "farmhouse", or "none" for open-air pillars/unfurnished builds) and "accent_color" ("red", "brown", "green", "blue", "orange", "white") to match the room's theme.
 
 Allowed values:
 - shape: {", ".join(VALID_SHAPES)}
@@ -89,6 +97,9 @@ Allowed values:
 - wall_mode: {", ".join(VALID_WALL_MODES)}
 - window_style: {", ".join(VALID_WINDOW_STYLES)}
 - lighting: {", ".join(VALID_LIGHTING)}
+- furnishing_style: {", ".join(VALID_FURNISHING_STYLES)}
+- accent_color: {", ".join(VALID_ACCENT_COLORS)}
+- wing_style: {", ".join(VALID_WING_STYLES)}
 
 JSON Schema:
 {json.dumps(CABIN_JSON_SCHEMA, indent=2)}
@@ -242,6 +253,16 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
             defaults["lighting"],
             VALID_LIGHTING,
         ),
+        "furnishing_style": _sanitize_choice(
+            raw_data.get("furnishing_style", defaults["furnishing_style"]),
+            defaults["furnishing_style"],
+            VALID_FURNISHING_STYLES,
+        ),
+        "accent_color": _sanitize_choice(
+            raw_data.get("accent_color", defaults["accent_color"]),
+            defaults["accent_color"],
+            VALID_ACCENT_COLORS,
+        ),
         "stripped_logs": _sanitize_bool(
             raw_data.get("stripped_logs", defaults["stripped_logs"]),
             defaults["stripped_logs"],
@@ -265,6 +286,11 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
         "has_porch": _sanitize_bool(
             raw_data.get("has_porch", defaults["has_porch"]),
             defaults["has_porch"],
+        ),
+        "wing_style": _sanitize_choice(
+            raw_data.get("wing_style", defaults["wing_style"]),
+            defaults["wing_style"],
+            VALID_WING_STYLES,
         ),
     }
 
@@ -343,7 +369,7 @@ def _snap_odd(value: int, minimum: int, maximum: int) -> int:
 
 
 def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
-    """Simple keyword-based translator so you can test prompts offline without an API key."""
+    """Translate a prompt into a cohesive build spec offline (broad mood or detailed specs)."""
     text = prompt.lower()
     spec_data = CabinSpec().to_dict()
     is_tower = any(kw in text for kw in ("watchtower", "tower"))
@@ -373,13 +399,29 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         )
     )
     is_large = "large" in text or "big" in text
+    is_soulful_broad = any(
+        kw in text
+        for kw in (
+            "sanctuary",
+            "retreat",
+            "hideaway",
+            "haven",
+            "hermitage",
+            "lodge",
+            "inn",
+            "tavern",
+            "shrine",
+            "pagoda",
+            "keep",
+        )
+    )
 
     if is_ring:
         spec_data["shape"] = "ring"
     elif is_circle:
         spec_data["shape"] = "circle"
 
-    # Footprint size keywords (explicit radius / NxM > shape & structure preset > small/large > default)
+    # Footprint size keywords (explicit radius / NxM > shape & structure preset > soulful broad > default)
     radius_match = re.search(r"\bradius\s*(?:of\s*)?(\d+)\b", text)
     dim_match = re.search(r"\b(\d+)\s*x\s*(\d+)\b", text)
     if radius_match and spec_data["shape"] in ("circle", "ring"):
@@ -418,6 +460,9 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     elif is_tower:
         spec_data["width"] = 7
         spec_data["length"] = 7
+    elif is_soulful_broad:
+        spec_data["width"] = 11
+        spec_data["length"] = 9
 
     # Vertical height and story count
     height_match = re.search(r"\b(\d+)\s*blocks?\s*tall\b|\bheight\s*(?:of\s*)?(\d+)\b", text)
@@ -435,7 +480,7 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["wall_height"] = 4
     elif spec_data["shape"] in ("circle", "ring"):
         spec_data["wall_height"] = 4
-    elif "tall" in text or "high ceiling" in text:
+    elif "tall" in text or "high ceiling" in text or is_soulful_broad:
         spec_data["wall_height"] = 4
 
     # Check explicit "<wood> trim", "<wood> frame", and "<wood> roof" first, then strip them
@@ -459,6 +504,7 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
             text_for_primary = text_for_primary.replace(roof_phrase, "")
 
     # Primary wood choice (check "dark oak" before "oak")
+    has_explicit_wood = False
     for label, wood_id in (
         ("dark oak", "dark_oak"),
         ("spruce", "spruce"),
@@ -467,16 +513,49 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     ):
         if label in text_for_primary:
             spec_data["primary_wood"] = wood_id
+            has_explicit_wood = True
             break
 
-    spec_data["trim_wood"] = trim_wood or spec_data["primary_wood"]
+    # Cohesive biome/mood palette when user leaves wood/stone open
+    is_woodland = any(
+        kw in text
+        for kw in ("woodland", "forest", "grove", "druid", "elven", "enchanted", "meadow", "botanical", "garden")
+    )
+    is_alpine = any(
+        kw in text for kw in ("mountain", "cliff", "nordic", "alpine", "highland", "snow", "winter")
+    )
+    is_mystical = any(
+        kw in text for kw in ("wizard", "mage", "alchemist", "arcane", "shrine", "temple", "observatory")
+    )
+    is_waterside = any(
+        kw in text for kw in ("riverside", "lakeside", "creek", "coastal", "meadow", "countryside")
+    )
+    if not has_explicit_wood:
+        if is_mystical:
+            spec_data["primary_wood"] = "dark_oak"
+        elif is_woodland or is_alpine:
+            spec_data["primary_wood"] = "spruce"
+        elif is_waterside:
+            spec_data["primary_wood"] = "oak"
+
+    if trim_wood is not None:
+        spec_data["trim_wood"] = trim_wood
+    elif not has_explicit_wood and (is_woodland or is_alpine):
+        spec_data["trim_wood"] = "dark_oak"
+    elif not has_explicit_wood and is_waterside:
+        spec_data["trim_wood"] = "spruce"
+    else:
+        spec_data["trim_wood"] = spec_data["primary_wood"]
+
     spec_data["roof_material"] = roof_material or (
-        trim_wood if trim_wood and spec_data["shape"] in ("circle", "ring") else contrasting_roof_wood(spec_data["primary_wood"])
+        trim_wood
+        if trim_wood and spec_data["shape"] in ("circle", "ring")
+        else contrasting_roof_wood(spec_data["primary_wood"])
     )
     if "bark log" in text or "unstripped" in text:
         spec_data["stripped_logs"] = False
 
-    # Foundation materials
+    # Foundation materials (explicit first, then cohesive atmosphere defaults)
     if "deepslate" in text:
         spec_data["foundation_block"] = "deepslate_bricks"
     elif "mossy" in text:
@@ -485,10 +564,21 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["foundation_block"] = "stone_bricks"
     elif "cobblestone" in text:
         spec_data["foundation_block"] = "cobblestone"
+    elif is_mystical:
+        spec_data["foundation_block"] = "deepslate_bricks"
+    elif is_woodland:
+        spec_data["foundation_block"] = "mossy_cobblestone"
+    elif is_alpine or is_manor:
+        spec_data["foundation_block"] = "stone_bricks"
 
     # Switch walls to stone only when stone describes the structure/walls, not just the foundation
     text_without_foundation = re.sub(
         r"(?:deepslate|mossy cobblestone|stone brick|cobblestone|stone)\s+(?:foundation|base|chimney)",
+        "",
+        text,
+    )
+    text_without_glass_wing = re.sub(
+        r"(?:glass\s+(?:greenhouse|conservatory|solarium|wing|annex)|(?:greenhouse|conservatory|solarium)\s+wing)",
         "",
         text,
     )
@@ -500,6 +590,11 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
             "deepslate wall",
             "stone cabin",
             "cobblestone cabin",
+            "stone manor",
+            "stone brick manor",
+            "stone brick house",
+            "stone brick and ",
+            "deepslate and ",
             "stone and ",
             "cobblestone and ",
         )
@@ -511,7 +606,7 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         )
     ):
         spec_data["wall_material"] = "stone"
-    elif "glass" in text.replace("no glass", ""):
+    elif "glass" in text_without_glass_wing.replace("no glass", ""):
         spec_data["wall_material"] = "glass"
 
     # Frame style, roof, wall enclosure mode, windows, lighting, and features
@@ -544,7 +639,24 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     elif spec_data["shape"] in ("circle", "ring") or "dome" in text:
         spec_data["roof_style"] = "dome"
 
-    if any(kw in text for kw in ("warm light", "warm lighting", "glowing", "cozy light", "shroomlight", "lanterns")):
+    if any(
+        kw in text
+        for kw in (
+            "warm light",
+            "warm lighting",
+            "glowing",
+            "cozy light",
+            "shroomlight",
+            "lanterns",
+            "sanctuary",
+            "retreat",
+            "hideaway",
+            "enchanted",
+            "wizard",
+            "mage",
+            "inn",
+        )
+    ):
         spec_data["lighting"] = "warm"
 
     if "open window" in text or "no glass" in text:
@@ -552,10 +664,11 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     elif "simple window" in text or "no shutter" in text:
         spec_data["window_style"] = "simple_panes"
 
-    if is_farmhouse or is_manor or any(
+    if is_farmhouse or is_manor or is_soulful_broad or any(
         kw in text for kw in ("porch", "veranda", "front deck")
     ):
-        spec_data["has_porch"] = True
+        if spec_data["shape"] == "rect" and spec_data["wall_mode"] != "pillars" and not is_tower:
+            spec_data["has_porch"] = True
 
     if any(kw in text for kw in ("balcony", "ledge", "lookout deck", "observation deck")):
         spec_data["has_balcony"] = True
@@ -564,11 +677,76 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["has_forge"] = True
         spec_data["has_chimney"] = True
 
-    if "chimney" in text or "fireplace" in text:
+    if (
+        "chimney" in text
+        or "fireplace" in text
+        or (is_soulful_broad and spec_data["shape"] == "rect" and spec_data["wall_mode"] == "enclosed" and not is_tower)
+    ):
         spec_data["has_chimney"] = True
 
     if "snow" in text or "snowy" in text or "winter" in text:
         spec_data["snow_roof"] = True
+
+    # Attached architectural wings & stepped upper crowns
+    has_greenhouse_wing = any(
+        kw in text for kw in ("greenhouse wing", "glass wing", "conservatory wing", "solarium wing")
+    ) or (
+        any(kw in text for kw in ("greenhouse", "conservatory", "solarium"))
+        and spec_data["wall_material"] != "glass"
+    )
+    if has_greenhouse_wing and spec_data["shape"] == "rect" and spec_data["wall_mode"] == "enclosed":
+        spec_data["wing_style"] = "greenhouse"
+    elif (
+        any(kw in text for kw in ("workshop wing", "forge wing", "forge annex", "craft annex", "craft wing"))
+        or ("workshop" in text and any(kw in text for kw in ("wing", "annex")) and not is_blacksmith)
+    ) and spec_data["shape"] == "rect" and spec_data["wall_mode"] == "enclosed":
+        spec_data["wing_style"] = "workshop"
+    elif any(
+        kw in text
+        for kw in ("side room", "side wing", "study wing", "bedroom wing", "library wing", "wing", "annex")
+    ) and spec_data["shape"] == "rect" and spec_data["wall_mode"] == "enclosed":
+        spec_data["wing_style"] = "side_room"
+    elif any(kw in text for kw in ("cupola", "crown", "turret", "lantern tier", "pagoda", "shrine", "temple")):
+        spec_data["wing_style"] = "tower_crown"
+    elif is_soulful_broad and spec_data["shape"] == "rect" and spec_data["wall_mode"] == "enclosed" and not is_tower:
+        if any(kw in text for kw in ("sanctuary", "haven", "hideaway", "botanical", "forest", "woodland")):
+            spec_data["wing_style"] = "greenhouse"
+        elif any(kw in text for kw in ("retreat", "inn", "lodge")):
+            spec_data["wing_style"] = "side_room"
+
+    if any(kw in text for kw in ("unfurnished", "empty", "no furniture")):
+        spec_data["furnishing_style"] = "none"
+    elif spec_data["wall_mode"] == "pillars" and "furnished" not in text:
+        spec_data["furnishing_style"] = "none"
+    elif any(kw in text for kw in ("library", "bookshelf", "bookshelves", "study", "wizard", "mage", "observatory")):
+        spec_data["furnishing_style"] = "library"
+    elif any(kw in text for kw in ("bedroom", "sleeping", "quarters", "inn")) or is_tower:
+        spec_data["furnishing_style"] = "bedroom"
+    elif is_blacksmith or (any(kw in text for kw in ("workshop", "storage")) and spec_data["wing_style"] != "workshop"):
+        spec_data["furnishing_style"] = "workshop"
+    elif is_farmhouse or is_manor or any(kw in text for kw in ("cottage", "kitchen")):
+        spec_data["furnishing_style"] = "farmhouse"
+    else:
+        spec_data["furnishing_style"] = "cozy"
+
+    explicit_color = next(
+        (c for c in VALID_ACCENT_COLORS if re.search(rf"\b{c}\b", text)), None
+    )
+    if explicit_color:
+        spec_data["accent_color"] = explicit_color
+    elif spec_data["furnishing_style"] == "library":
+        spec_data["accent_color"] = "blue"
+    elif spec_data["furnishing_style"] == "workshop":
+        spec_data["accent_color"] = "brown"
+    elif (
+        is_woodland
+        or spec_data["wing_style"] == "greenhouse"
+        or spec_data["wall_material"] == "glass"
+        or spec_data["primary_wood"] == "birch"
+    ):
+        spec_data["accent_color"] = "green"
+    else:
+        spec_data["accent_color"] = "red"
 
     return spec_data
 
@@ -596,6 +774,15 @@ def format_build_plan(spec: CabinSpec, layout: CabinLayout) -> str:
         f"- Materials & frame: {wall_desc}, {spec.frame_style} frame ({beam_label}), {spec.foundation_block} textured stone",
         f"- Roof: {spec.roof_style} in {spec.roof_material} (y={layout.roof_base_y} to y={layout.roof_peak_y})",
     ]
+    if spec.furnishing_style != "none" and spec.wall_mode != "pillars":
+        zones = (
+            "ground kitchen/living + upper bedroom/study loft"
+            if spec.stories == 2
+            else f"{spec.furnishing_style} interior"
+        )
+        lines.append(
+            f"- Furnishing: {zones} ({spec.accent_color} bed/rug & potted greenery, doorways/ladders clear)"
+        )
     if spec.lighting == "warm":
         lines.append("- Lighting: warm shroomlight & lantern accents")
     if spec.stories == 2:
@@ -606,6 +793,13 @@ def format_build_plan(spec: CabinSpec, layout: CabinLayout) -> str:
         lines.append(
             f"- Porch: 2-block front {spec.primary_wood} deck at y=0 with {spec.trim_wood} fence railing and lanterns"
         )
+    if spec.wing_style != "none":
+        wing_desc = (
+            "stepped upper lantern cupola/crown tier"
+            if spec.wing_style == "tower_crown"
+            else f"attached east-side {spec.wing_style} wing with connecting archway"
+        )
+        lines.append(f"- Wing / Tier: {wing_desc}")
     if spec.has_balcony:
         lines.append(
             f"- Balcony: 2-block wrap-around {spec.primary_wood} deck at y={layout.balcony_y} "
