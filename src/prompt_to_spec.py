@@ -1,31 +1,48 @@
-"""Starter prompt-to-JSON module with an LLM system prompt and offline test mode."""
+"""Prompt-to-JSON module with live OpenAI LLM support and offline fallback."""
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
+import sys
 from typing import Any
+import urllib.error
+import urllib.request
 
 try:
     from build_spec import (
         CABIN_JSON_SCHEMA,
+        MAX_SIZE,
+        MAX_WALL_HEIGHT,
+        MIN_SIZE,
+        MIN_WALL_HEIGHT,
         CabinSpec,
         VALID_FOUNDATIONS,
         VALID_ROOF_STYLES,
+        VALID_WALL_MATERIALS,
         VALID_WINDOW_STYLES,
         VALID_WOODS,
     )
-    from v1_cabin import generate_schematic_from_spec
+    from v1_cabin import CabinLayout, generate_schematic_from_spec
 except ImportError:
     from src.build_spec import (
         CABIN_JSON_SCHEMA,
+        MAX_SIZE,
+        MAX_WALL_HEIGHT,
+        MIN_SIZE,
+        MIN_WALL_HEIGHT,
         CabinSpec,
         VALID_FOUNDATIONS,
         VALID_ROOF_STYLES,
+        VALID_WALL_MATERIALS,
         VALID_WINDOW_STYLES,
         VALID_WOODS,
     )
-    from src.v1_cabin import generate_schematic_from_spec
+    from src.v1_cabin import CabinLayout, generate_schematic_from_spec
+
+DEFAULT_LLM_MODEL = "gpt-4o-mini"
+DEFAULT_LLM_BASE_URL = "https://api.openai.com/v1"
 
 SYSTEM_PROMPT = f"""You convert plain-English Minecraft building descriptions into a single JSON object.
 
@@ -33,13 +50,15 @@ Rules:
 1. Reply with ONLY valid JSON (no markdown code fences, no extra text or explanations).
 2. Use only the allowed keys and valid options listed below.
 3. For any detail the user does not specify, use the default value.
-4. Keep "width" and "length" as odd integers between 7 and 21.
+4. Keep "width" and "length" as odd integers between {MIN_SIZE} and {MAX_SIZE}, and "wall_height" between {MIN_WALL_HEIGHT} and {MAX_WALL_HEIGHT}.
+5. For watchtowers or towers, use a compact footprint (e.g. 7x7), taller "wall_height" (10-14), "wall_material": "stone" when stone/cobblestone is requested, and "has_balcony": true when a balcony or lookout ledge is mentioned.
 
 Allowed values:
 - roof_style: {", ".join(VALID_ROOF_STYLES)}
 - primary_wood: {", ".join(VALID_WOODS)}
 - trim_wood: {", ".join(VALID_WOODS)}
 - foundation_block: {", ".join(VALID_FOUNDATIONS)}
+- wall_material: {", ".join(VALID_WALL_MATERIALS)}
 - window_style: {", ".join(VALID_WINDOW_STYLES)}
 
 JSON Schema:
@@ -47,30 +66,193 @@ JSON Schema:
 """
 
 
-def parse_llm_json(raw_text: str) -> CabinSpec:
-    """Parse raw LLM text into a validated CabinSpec (strips accidental fences)."""
+def _sanitize_int_range(value: Any, default: int, minimum: int, maximum: int) -> int:
+    """Return an integer clamped to [minimum, maximum], or default on invalid type."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return default
+    return max(minimum, min(maximum, value))
+
+
+def _sanitize_odd_int(value: Any, default: int, minimum: int, maximum: int) -> int:
+    """Return an odd integer in [minimum, maximum], or default on invalid type."""
+    number = _sanitize_int_range(value, default, minimum, maximum)
+    if number % 2 == 0:
+        return number - 1 if number > minimum else minimum
+    return number
+
+
+def _sanitize_choice(value: Any, default: str, choices: tuple[str, ...]) -> str:
+    """Normalize string choices and fall back to default if unrecognized."""
+    if not isinstance(value, str):
+        return default
+    normalized = value.strip().lower().replace(" ", "_").replace("-", "_")
+    return normalized if normalized in choices else default
+
+
+def _sanitize_bool(value: Any, default: bool) -> bool:
+    """Return a boolean value or fall back to default."""
+    return value if isinstance(value, bool) else default
+
+
+def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
+    """Coerce an untrusted LLM dictionary into safe values matching CabinSpec."""
+    defaults = CabinSpec().to_dict()
+    if not isinstance(raw_data, dict):
+        return defaults
+
+    return {
+        "width": _sanitize_odd_int(
+            raw_data.get("width", defaults["width"]),
+            defaults["width"],
+            MIN_SIZE,
+            MAX_SIZE,
+        ),
+        "length": _sanitize_odd_int(
+            raw_data.get("length", defaults["length"]),
+            defaults["length"],
+            MIN_SIZE,
+            MAX_SIZE,
+        ),
+        "wall_height": _sanitize_int_range(
+            raw_data.get("wall_height", defaults["wall_height"]),
+            defaults["wall_height"],
+            MIN_WALL_HEIGHT,
+            MAX_WALL_HEIGHT,
+        ),
+        "roof_style": _sanitize_choice(
+            raw_data.get("roof_style", defaults["roof_style"]),
+            defaults["roof_style"],
+            VALID_ROOF_STYLES,
+        ),
+        "primary_wood": _sanitize_choice(
+            raw_data.get("primary_wood", defaults["primary_wood"]),
+            defaults["primary_wood"],
+            VALID_WOODS,
+        ),
+        "trim_wood": _sanitize_choice(
+            raw_data.get("trim_wood", defaults["trim_wood"]),
+            defaults["trim_wood"],
+            VALID_WOODS,
+        ),
+        "foundation_block": _sanitize_choice(
+            raw_data.get("foundation_block", defaults["foundation_block"]),
+            defaults["foundation_block"],
+            VALID_FOUNDATIONS,
+        ),
+        "wall_material": _sanitize_choice(
+            raw_data.get("wall_material", defaults["wall_material"]),
+            defaults["wall_material"],
+            VALID_WALL_MATERIALS,
+        ),
+        "window_style": _sanitize_choice(
+            raw_data.get("window_style", defaults["window_style"]),
+            defaults["window_style"],
+            VALID_WINDOW_STYLES,
+        ),
+        "has_chimney": _sanitize_bool(
+            raw_data.get("has_chimney", defaults["has_chimney"]),
+            defaults["has_chimney"],
+        ),
+        "snow_roof": _sanitize_bool(
+            raw_data.get("snow_roof", defaults["snow_roof"]),
+            defaults["snow_roof"],
+        ),
+        "has_balcony": _sanitize_bool(
+            raw_data.get("has_balcony", defaults["has_balcony"]),
+            defaults["has_balcony"],
+        ),
+    }
+
+
+def _strip_code_fences(raw_text: str) -> str:
+    """Remove accidental markdown code fences around JSON output."""
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
-    data = json.loads(cleaned)
-    return CabinSpec.from_dict(data)
+    return cleaned.strip()
+
+
+def parse_llm_json(raw_text: str) -> CabinSpec:
+    """Parse raw LLM text into a validated CabinSpec using safe defaults."""
+    cleaned = _strip_code_fences(raw_text)
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start == -1 or end <= start:
+            raise
+        data = json.loads(cleaned[start : end + 1])
+
+    safe_data = sanitize_spec_dict(data)
+    return CabinSpec.from_dict(safe_data)
+
+
+def call_llm(
+    prompt: str,
+    api_key: str,
+    model: str | None = None,
+    base_url: str | None = None,
+) -> str:
+    """Send prompt + SYSTEM_PROMPT to an OpenAI-compatible chat completions API."""
+    resolved_model = (model or os.getenv("OPENAI_MODEL") or DEFAULT_LLM_MODEL).strip()
+    resolved_base = (base_url or os.getenv("OPENAI_BASE_URL") or DEFAULT_LLM_BASE_URL).rstrip("/")
+    endpoint = (
+        resolved_base
+        if resolved_base.endswith("/chat/completions")
+        else f"{resolved_base}/chat/completions"
+    )
+
+    payload = {
+        "model": resolved_model,
+        "temperature": 0,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+    }
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+
+    with urllib.request.urlopen(request, timeout=30) as response:
+        body = json.loads(response.read().decode("utf-8"))
+
+    content = body["choices"][0]["message"]["content"]
+    if not isinstance(content, str):
+        raise ValueError("LLM response content was not a string.")
+    return content
 
 
 def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     """Simple keyword-based translator so you can test prompts offline without an API key."""
     text = prompt.lower()
     spec_data = CabinSpec().to_dict()
+    is_tower = any(kw in text for kw in ("watchtower", "tower"))
 
-    # Footprint size keywords
+    # Footprint size keywords (towers default to a compact 7x7 base unless sized larger)
     if "small" in text or "7x7" in text:
         spec_data["width"] = 7
         spec_data["length"] = 7
     elif "large" in text or "big" in text or "11x11" in text:
         spec_data["width"] = 11
         spec_data["length"] = 11
+    elif is_tower and "9x9" not in text:
+        spec_data["width"] = 7
+        spec_data["length"] = 7
 
-    if "tall" in text or "high ceiling" in text:
+    # Vertical height: towers scale up vertically while cabins/lodges keep cozy heights
+    if is_tower:
+        spec_data["wall_height"] = 12 if ("tall" in text or "high" in text) else 10
+    elif "tall" in text or "high ceiling" in text:
         spec_data["wall_height"] = 4
 
     # Check explicit "<wood> trim" first, then strip it so it doesn't override primary_wood
@@ -108,8 +290,34 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["foundation_block"] = "mossy_cobblestone"
     elif "stone brick" in text:
         spec_data["foundation_block"] = "stone_bricks"
+    elif "cobblestone" in text:
+        spec_data["foundation_block"] = "cobblestone"
 
-    # Roof, windows, chimney, and snow
+    # Switch walls to stone only when stone describes the structure/walls, not just the foundation
+    text_without_foundation = re.sub(
+        r"(?:deepslate|mossy cobblestone|stone brick|cobblestone|stone)\s+(?:foundation|base|chimney)",
+        "",
+        text,
+    )
+    if any(
+        kw in text_without_foundation
+        for kw in (
+            "stone wall",
+            "cobblestone wall",
+            "deepslate wall",
+            "stone cabin",
+            "cobblestone cabin",
+        )
+    ) or (
+        is_tower
+        and any(
+            kw in text_without_foundation
+            for kw in ("cobblestone", "stone", "deepslate", "mossy")
+        )
+    ):
+        spec_data["wall_material"] = "stone"
+
+    # Roof, windows, balcony, chimney, and snow
     if "flat roof" in text or "flat-roof" in text:
         spec_data["roof_style"] = "flat_roof"
 
@@ -117,6 +325,9 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["window_style"] = "open"
     elif "simple window" in text or "no shutter" in text:
         spec_data["window_style"] = "simple_panes"
+
+    if any(kw in text for kw in ("balcony", "ledge", "lookout deck", "observation deck")):
+        spec_data["has_balcony"] = True
 
     if "chimney" in text or "fireplace" in text:
         spec_data["has_chimney"] = True
@@ -127,16 +338,69 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     return spec_data
 
 
-def prompt_to_spec(prompt: str, api_key: str | None = None) -> CabinSpec:
+def format_build_plan(spec: CabinSpec, layout: CabinLayout) -> str:
+    """Return a concise plain-English Build Plan summary for a CabinSpec."""
+    wall_desc = (
+        f"{spec.foundation_block} walls"
+        if spec.wall_material == "stone"
+        else f"{spec.primary_wood}_planks walls"
+    )
+    lines = [
+        "Build Plan:",
+        f"- Base & height: {spec.width}x{spec.length} footprint, wall_height={spec.wall_height}",
+        f"- Materials: {wall_desc}, {spec.trim_wood}_log corners, {spec.foundation_block} foundation",
+        f"- Roof: {spec.roof_style} (y={layout.roof_base_y} to y={layout.roof_peak_y})",
+    ]
+    if spec.has_balcony:
+        lines.append(
+            f"- Balcony: 2-block wrap-around {spec.primary_wood} deck at y={layout.balcony_y} "
+            f"with {spec.trim_wood} fence railing and upper doorway"
+        )
+    if spec.has_chimney:
+        lines.append(f"- Chimney: {spec.foundation_block} shaft to y={layout.roof_peak_y + 1}")
+    if spec.snow_roof:
+        lines.append("- Snow: snow layer on roof")
+    lines.append(
+        f"- Schematic bounds: {layout.total_width}x{layout.total_height}x{layout.total_length} (WxHxL)"
+    )
+    return "\n".join(lines)
+
+
+def prompt_to_spec(
+    prompt: str,
+    api_key: str | None = None,
+    model: str | None = None,
+    offline: bool = False,
+) -> CabinSpec:
     """Convert a plain-English prompt to a validated CabinSpec.
 
-    Currently runs in offline keyword mode when no api_key is provided.
-    Later, an LLM call using SYSTEM_PROMPT + parse_llm_json() will plug in here.
+    Uses live LLM output when an API key is supplied via ``api_key`` or
+    ``OPENAI_API_KEY`` (unless ``offline=True``), and falls back to offline
+    keyword matching when no key is set or if the live call fails.
     """
-    if api_key:
-        raise NotImplementedError(
-            "Live LLM API calls are not wired up yet. Omit --api-key to use offline mode."
-        )
+    resolved_key = (
+        ""
+        if offline
+        else (api_key if api_key is not None else os.getenv("OPENAI_API_KEY", "")).strip()
+    )
+    if resolved_key:
+        try:
+            raw_text = call_llm(prompt, api_key=resolved_key, model=model)
+            return parse_llm_json(raw_text)
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            json.JSONDecodeError,
+            KeyError,
+            IndexError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            print(
+                f"Warning: Live LLM request failed ({exc}); using offline fallback.",
+                file=sys.stderr,
+            )
+
     raw_dict = offline_prompt_to_dict(prompt)
     return CabinSpec.from_dict(raw_dict)
 
@@ -165,14 +429,27 @@ def main() -> None:
         action="store_true",
         help="Only print the generated JSON spec without writing a .schem file.",
     )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help=f"OpenAI model name (defaults to OPENAI_MODEL or {DEFAULT_LLM_MODEL}).",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Force offline keyword mode even if OPENAI_API_KEY is set.",
+    )
     args = parser.parse_args()
 
-    spec = prompt_to_spec(args.prompt)
+    spec = prompt_to_spec(args.prompt, model=args.model, offline=args.offline)
     print("Generated CabinSpec JSON:")
     print(json.dumps(spec.to_dict(), indent=2))
 
     if not args.json_only:
         layout = generate_schematic_from_spec(spec, args.out)
+        print()
+        print(format_build_plan(spec, layout))
         print(
             f"\nCreated schematic: {args.out} "
             f"({layout.total_width}x{layout.total_height}x{layout.total_length})"

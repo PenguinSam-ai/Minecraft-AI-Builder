@@ -31,8 +31,10 @@ class CabinMaterials:
     """Resolved Minecraft block states derived from a CabinSpec."""
 
     foundation: str
+    wall: str
     chimney_cap: str
     planks: str
+    fence: str
     log_y: str
     log_z: str
     slab_bottom: str
@@ -49,10 +51,15 @@ class CabinMaterials:
     def from_spec(cls, spec: CabinSpec) -> "CabinMaterials":
         p = spec.primary_wood
         t = spec.trim_wood
+        foundation = f"minecraft:{spec.foundation_block}"
+        planks = f"minecraft:{p}_planks"
+        wall = foundation if spec.wall_material == "stone" else planks
         return cls(
-            foundation=f"minecraft:{spec.foundation_block}",
+            foundation=foundation,
+            wall=wall,
             chimney_cap=FOUNDATION_WALL_MAP[spec.foundation_block],
-            planks=f"minecraft:{p}_planks",
+            planks=planks,
+            fence=f"minecraft:{t}_fence",
             log_y=f"minecraft:{t}_log[axis=y]",
             log_z=f"minecraft:{t}_log[axis=z]",
             slab_bottom=f"minecraft:{p}_slab[type=bottom]",
@@ -76,19 +83,35 @@ class CabinMaterials:
 
 @dataclass(frozen=True)
 class CabinLayout:
-    """Computed 3D bounds for a CabinSpec including overhangs and trim margins."""
+    """Computed 3D bounds for a CabinSpec including overhangs, balconies, and trim margins."""
 
     spec: CabinSpec
     roof_overhang: int = 1
     side_trim_margin: int = 1
 
     @property
+    def balcony_overhang(self) -> int:
+        return 2 if self.spec.has_balcony else 0
+
+    @property
+    def x_margin(self) -> int:
+        return max(self.side_trim_margin, self.balcony_overhang)
+
+    @property
+    def z_margin(self) -> int:
+        return max(self.roof_overhang, self.balcony_overhang)
+
+    @property
     def total_width(self) -> int:
-        return self.spec.width + (2 * self.side_trim_margin)
+        return self.spec.width + (2 * self.x_margin)
 
     @property
     def total_length(self) -> int:
-        return self.spec.length + (2 * self.roof_overhang)
+        return self.spec.length + (2 * self.z_margin)
+
+    @property
+    def balcony_y(self) -> int:
+        return max(3, self.spec.wall_height - 3)
 
     @property
     def roof_base_y(self) -> int:
@@ -109,7 +132,7 @@ class CabinLayout:
 
     @property
     def x_start(self) -> int:
-        return self.side_trim_margin
+        return self.x_margin
 
     @property
     def x_end(self) -> int:
@@ -117,7 +140,7 @@ class CabinLayout:
 
     @property
     def z_start(self) -> int:
-        return self.roof_overhang
+        return self.z_margin
 
     @property
     def z_end(self) -> int:
@@ -245,8 +268,24 @@ def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
                     and y == 2
                 ):
                     blocks[(x, y, z)] = mat.glass_pane_ns if use_panes else AIR
+                elif (
+                    layout.spec.wall_height >= 8
+                    and y == 5
+                    and (not layout.spec.has_balcony or y < layout.balcony_y - 1)
+                    and z in (layout.z_start, layout.z_end)
+                    and x == center_x
+                ):
+                    blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
+                elif (
+                    layout.spec.wall_height >= 8
+                    and y == 5
+                    and (not layout.spec.has_balcony or y < layout.balcony_y - 1)
+                    and x in (layout.x_start, layout.x_end)
+                    and z == center_z
+                ):
+                    blocks[(x, y, z)] = mat.glass_pane_ns if use_panes else AIR
                 else:
-                    blocks[(x, y, z)] = mat.planks
+                    blocks[(x, y, z)] = mat.wall
 
     if layout.spec.window_style == "framed_panes":
         add_window_framing(blocks, layout, mat)
@@ -255,6 +294,54 @@ def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
     for y in (1, 2):
         blocks[(center_x, y, layout.z_start - 1)] = AIR
         blocks[(center_x, y, layout.z_start + 1)] = AIR
+
+
+def add_balcony(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
+    """Add an upper interior landing, wrap-around wooden balcony, railing, and doorway."""
+    by = layout.balcony_y
+    center_x = (layout.x_start + layout.x_end) // 2
+    center_z = (layout.z_start + layout.z_end) // 2
+    use_panes = layout.spec.window_style in ("framed_panes", "simple_panes")
+
+    # Upper interior wooden floor at balcony level
+    for x in range(layout.x_start + 1, layout.x_end):
+        for z in range(layout.z_start + 1, layout.z_end):
+            blocks[(x, by, z)] = mat.planks
+
+    # 2-block wrap-around wooden deck with outer fence railing and slab supports
+    bx_start, bx_end = layout.x_start - 2, layout.x_end + 2
+    bz_start, bz_end = layout.z_start - 2, layout.z_end + 2
+    for x in range(bx_start, bx_end + 1):
+        for z in range(bz_start, bz_end + 1):
+            inside_tower = (
+                layout.x_start <= x <= layout.x_end
+                and layout.z_start <= z <= layout.z_end
+            )
+            if inside_tower:
+                continue
+
+            blocks[(x, by, z)] = mat.planks
+            if x in (bx_start, bx_end) or z in (bz_start, bz_end):
+                blocks[(x, by + 1, z)] = mat.fence
+            elif (
+                x in (layout.x_start - 1, layout.x_end + 1)
+                and z in (layout.z_start - 1, center_z, layout.z_end + 1)
+            ) or (
+                z in (layout.z_start - 1, layout.z_end + 1) and x == center_x
+            ):
+                blocks[(x, by - 1, z)] = mat.slab_top
+
+    # Upper doorway onto the front balcony and lookout windows on the other 3 walls
+    for y in (by + 1, by + 2):
+        if y <= layout.spec.wall_height:
+            blocks[(center_x, y, layout.z_start)] = AIR
+
+    if by + 2 <= layout.spec.wall_height:
+        pane_ew = mat.glass_pane_ew if use_panes else AIR
+        pane_ns = mat.glass_pane_ns if use_panes else AIR
+        blocks[(center_x, by + 2, layout.z_end)] = pane_ew
+        blocks[(layout.x_start, by + 2, center_z)] = pane_ns
+        blocks[(layout.x_end, by + 2, center_z)] = pane_ns
 
 
 def add_pitched_gable_roof(
@@ -331,6 +418,9 @@ def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
 
     add_floor(blocks, layout, materials)
     add_walls(blocks, layout, materials)
+
+    if spec.has_balcony:
+        add_balcony(blocks, layout, materials)
 
     if spec.roof_style == "flat_roof":
         add_flat_roof(blocks, layout, materials)

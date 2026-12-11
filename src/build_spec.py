@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 VALID_WOODS = ("spruce", "oak", "dark_oak", "birch")
+VALID_WALL_MATERIALS = ("wood", "stone")
 VALID_FOUNDATIONS = (
     "cobblestone",
     "stone_bricks",
@@ -18,7 +19,7 @@ VALID_WINDOW_STYLES = ("framed_panes", "simple_panes", "open")
 MIN_SIZE = 7
 MAX_SIZE = 21
 MIN_WALL_HEIGHT = 3
-MAX_WALL_HEIGHT = 8
+MAX_WALL_HEIGHT = 20
 
 # JSON Schema summary useful both for documentation and LLM system prompts.
 CABIN_JSON_SCHEMA: dict[str, Any] = {
@@ -66,6 +67,12 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
             "enum": list(VALID_FOUNDATIONS),
             "default": "cobblestone",
         },
+        "wall_material": {
+            "type": "string",
+            "enum": list(VALID_WALL_MATERIALS),
+            "description": "Use 'wood' planks for cabins/lodges/stalls or 'stone' (matching foundation_block) for stone towers.",
+            "default": "wood",
+        },
         "window_style": {
             "type": "string",
             "enum": list(VALID_WINDOW_STYLES),
@@ -73,6 +80,11 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
         },
         "has_chimney": {"type": "boolean", "default": False},
         "snow_roof": {"type": "boolean", "default": False},
+        "has_balcony": {
+            "type": "boolean",
+            "description": "Add an upper wrap-around wooden balcony/ledge with fence railing.",
+            "default": False,
+        },
     },
 }
 
@@ -88,9 +100,11 @@ class CabinSpec:
     primary_wood: str = "spruce"
     trim_wood: str = "spruce"
     foundation_block: str = "cobblestone"
+    wall_material: str = "wood"
     window_style: str = "framed_panes"
     has_chimney: bool = False
     snow_roof: bool = False
+    has_balcony: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Return a plain dictionary matching the JSON schema."""
@@ -141,6 +155,11 @@ class CabinSpec:
             "foundation_block",
             VALID_FOUNDATIONS,
         )
+        wall_material = _validate_choice(
+            data.get("wall_material", defaults.wall_material),
+            "wall_material",
+            VALID_WALL_MATERIALS,
+        )
         window_style = _validate_choice(
             data.get("window_style", defaults.window_style),
             "window_style",
@@ -152,6 +171,9 @@ class CabinSpec:
         snow_roof = _validate_bool(
             data.get("snow_roof", defaults.snow_roof), "snow_roof"
         )
+        has_balcony = _validate_bool(
+            data.get("has_balcony", defaults.has_balcony), "has_balcony"
+        )
 
         return cls(
             width=width,
@@ -161,9 +183,11 @@ class CabinSpec:
             primary_wood=primary_wood,
             trim_wood=trim_wood,
             foundation_block=foundation_block,
+            wall_material=wall_material,
             window_style=window_style,
             has_chimney=has_chimney,
             snow_roof=snow_roof,
+            has_balcony=has_balcony,
         )
 
 
