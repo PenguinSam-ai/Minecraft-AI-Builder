@@ -15,18 +15,24 @@ try:
         BlockGrid,
         build_beam_frame,
         build_corner_pillars,
+        build_domed_roof,
         build_flat_roof_deck,
         build_forge_station,
         build_interior_floor_with_ladder,
+        build_masked_platform,
+        build_masked_shell,
         build_pitched_roof,
         build_platform,
         build_railing_ring,
         build_wall_shell,
         compute_bay_centers,
         compute_bay_dividers,
+        footprint_mask,
+        mask_perimeter,
         pick_textured_block,
         place_barrel,
         place_trapdoor_planter,
+        select_radial_anchors,
     )
 except ImportError:
     from src.build_spec import CabinSpec, load_spec_file
@@ -36,18 +42,24 @@ except ImportError:
         BlockGrid,
         build_beam_frame,
         build_corner_pillars,
+        build_domed_roof,
         build_flat_roof_deck,
         build_forge_station,
         build_interior_floor_with_ladder,
+        build_masked_platform,
+        build_masked_shell,
         build_pitched_roof,
         build_platform,
         build_railing_ring,
         build_wall_shell,
         compute_bay_centers,
         compute_bay_dividers,
+        footprint_mask,
+        mask_perimeter,
         pick_textured_block,
         place_barrel,
         place_trapdoor_planter,
+        select_radial_anchors,
     )
 
 # Minecraft 1.20.1 DataVersion (broadly compatible across 1.20+ and 1.21+)
@@ -89,9 +101,11 @@ class CabinMaterials:
     trim_wood: str
 
     def wall_block(self, x: int, y: int, z: int) -> str:
-        """Resolve a wall block (textured stone or planks)."""
+        """Resolve a wall block (textured stone, glass, or wood planks)."""
         if self.wall_material == "stone":
             return pick_textured_block(x, y, z, self.foundation_palette)
+        if self.wall_material == "glass":
+            return "minecraft:glass"
         return self.planks
 
     def stone_block(self, x: int, y: int, z: int) -> str:
@@ -185,6 +199,8 @@ class CabinLayout:
     def roof_peak_y(self) -> int:
         if self.spec.roof_style == "flat_roof":
             return self.roof_base_y + 1
+        if self.spec.roof_style == "dome":
+            return self.roof_base_y + (min(self.spec.width, self.spec.length) // 2)
         return self.roof_base_y + (self.spec.width // 2)
 
     @property
@@ -805,10 +821,171 @@ def add_chimney(
         blocks[(chimney_x + 1, shaft_top_y + 1, chimney_z)] = mat.chimney_cap
 
 
+def build_shaped_structure(
+    spec: CabinSpec, layout: CabinLayout, mat: CabinMaterials
+) -> BlockGrid:
+    """Build non-rectangular structures (circle, ring) from general geometric primitives."""
+    blocks: BlockGrid = {}
+    mask = footprint_mask(
+        layout.x_start, layout.x_end, layout.z_start, layout.z_end, spec.shape
+    )
+    perimeter = mask_perimeter(mask)
+    anchors = select_radial_anchors(
+        layout.x_start, layout.x_end, layout.z_start, layout.z_end, perimeter
+    )
+    center_x = (layout.x_start + layout.x_end) // 2
+    center_z = (layout.z_start + layout.z_end) // 2
+
+    build_masked_platform(
+        blocks,
+        mask,
+        perimeter,
+        0,
+        fill_block=mat.planks,
+        edge_palette=mat.foundation_palette,
+        anchor_points=anchors,
+        anchor_block=mat.beam_y,
+    )
+
+    if spec.lighting == "warm":
+        for lx, lz in (
+            (center_x, center_z),
+            (center_x - 2, center_z),
+            (center_x + 2, center_z),
+            (center_x, center_z - 2),
+            (center_x, center_z + 2),
+        ):
+            if (lx, lz) in mask and (lx, lz) not in perimeter:
+                blocks[(lx, 0, lz)] = "minecraft:shroomlight"
+
+    mid_ring_y = (
+        1
+        if spec.frame_style == "stacked"
+        else (layout.second_floor_y if spec.stories == 2 else None)
+    )
+    mid_ring_block = (
+        mat.stone_block(center_x, 1, center_z)
+        if spec.frame_style == "stacked"
+        else mat.beam_x
+    )
+    build_masked_shell(
+        blocks,
+        perimeter,
+        1,
+        spec.wall_height,
+        wall_block=mat.wall_block,
+        anchor_points=anchors,
+        pillar_block=mat.beam_y,
+        top_ring_block=mat.roof_planks,
+        mid_ring_y=mid_ring_y,
+        mid_ring_block=mid_ring_block,
+        pillars_only=(spec.wall_mode == "pillars"),
+    )
+
+    if spec.frame_style == "stacked" and spec.wall_height >= 5:
+        mid_collar = spec.wall_height // 2
+        for x, z in perimeter:
+            if (x, z) not in anchors:
+                blocks[(x, mid_collar, z)] = mat.roof_planks
+
+    # Centered front entrance on the north cardinal edge
+    if spec.wall_mode == "enclosed":
+        blocks[(center_x, 1, layout.z_start)] = mat.door_lower
+        blocks[(center_x, 2, layout.z_start)] = mat.door_upper
+        for y in (1, 2):
+            blocks[(center_x, y, layout.z_start - 1)] = AIR
+            blocks[(center_x, y, layout.z_start + 1)] = AIR
+
+    # Optional second-story interior deck & ladder on 2-story circular/ring builds
+    if spec.stories == 2 and spec.wall_mode != "pillars":
+        interior = mask - perimeter
+        build_masked_platform(
+            blocks,
+            interior,
+            set(),
+            layout.second_floor_y,
+            fill_block=mat.planks,
+        )
+        ladder_x, ladder_z = center_x, layout.z_end - 1
+        if (ladder_x, ladder_z) in interior:
+            blocks[(ladder_x, layout.second_floor_y, ladder_z)] = AIR
+            for y in range(1, layout.second_floor_y + 1):
+                blocks[(ladder_x, y, ladder_z)] = "minecraft:ladder[facing=north]"
+
+    # Roof: circular flat deck or ribbed/glass dome
+    if spec.roof_style == "flat_roof":
+        build_masked_platform(
+            blocks,
+            mask,
+            perimeter,
+            layout.roof_base_y,
+            fill_block=mat.roof_planks,
+        )
+        for x, z in perimeter:
+            blocks[(x, layout.roof_base_y + 1, z)] = mat.roof_slab_bottom
+    else:
+        dome_block = "minecraft:glass" if spec.wall_material == "glass" else mat.roof_planks
+        build_domed_roof(
+            blocks,
+            layout.x_start,
+            layout.x_end,
+            layout.z_start,
+            layout.z_end,
+            layout.roof_base_y,
+            dome_block=dome_block,
+            rib_block=mat.beam_y,
+            eave_slab_block=mat.roof_slab_top,
+            overhang=layout.roof_overhang,
+            use_ribs=(spec.frame_style == "ribs"),
+            oculus_light_block="minecraft:shroomlight" if spec.lighting == "warm" else None,
+            hanging_lantern_block=(
+                "minecraft:lantern[hanging=true]" if spec.lighting == "warm" else None
+            ),
+        )
+
+    # Warm perimeter lanterns + organic corner greenery outside the circle inside the box
+    if spec.lighting == "warm":
+        for lx, lz in (
+            (center_x - 1, layout.z_start - 1),
+            (center_x + 1, layout.z_start - 1),
+            (layout.x_start - 1, center_z),
+            (layout.x_end + 1, center_z),
+            (center_x, layout.z_end + 1),
+        ):
+            blocks[(lx, 1, lz)] = "minecraft:lantern[hanging=false]"
+
+    blocks[(layout.x_end, 1, layout.z_end)] = "minecraft:oak_leaves[persistent=true]"
+    blocks[(layout.x_end, 2, layout.z_end)] = "minecraft:azalea_leaves[persistent=true]"
+    blocks[(layout.x_end - 1, 1, layout.z_end)] = "minecraft:azalea_leaves[persistent=true]"
+    place_barrel(blocks, layout.x_start, 1, layout.z_end)
+    place_barrel(blocks, layout.x_start + 1, 1, layout.z_end)
+    place_trapdoor_planter(
+        blocks,
+        layout.x_start,
+        1,
+        layout.z_start,
+        foliage_block="minecraft:flowering_azalea_leaves[persistent=true]",
+        trapdoor_block=mat.trapdoor("north", open_vertical=True),
+    )
+    place_trapdoor_planter(
+        blocks,
+        layout.x_end,
+        1,
+        layout.z_start,
+        foliage_block="minecraft:azalea_leaves[persistent=true]",
+        trapdoor_block=mat.trapdoor("north", open_vertical=True),
+    )
+
+    return blocks
+
+
 def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
-    """Assemble a complete cabin block grid and layout from a validated CabinSpec."""
+    """Assemble a complete building block grid and layout from a validated CabinSpec."""
     layout = CabinLayout(spec=spec)
     materials = CabinMaterials.from_spec(spec)
+    if spec.shape in ("circle", "ring"):
+        return build_shaped_structure(spec, layout, materials), layout
+
     blocks: BlockGrid = {}
 
     add_floor(blocks, layout, materials)

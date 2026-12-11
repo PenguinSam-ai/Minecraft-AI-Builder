@@ -393,3 +393,177 @@ def build_forge_station(
     blocks[(x, y + 2, z)] = stone_block
     blocks[(x + 1, y + 2, z)] = hood_wall_block
     blocks[(x + 2, y, z)] = "minecraft:anvil[facing=east]"
+
+
+def footprint_mask(
+    x0: int,
+    x1: int,
+    z0: int,
+    z1: int,
+    shape: str = "rect",
+) -> set[tuple[int, int]]:
+    """Return the set of (x, z) cells belonging to a rect, circle, or ring footprint."""
+    if shape == "rect":
+        return {(x, z) for x in range(x0, x1 + 1) for z in range(z0, z1 + 1)}
+
+    cx = (x0 + x1) / 2.0
+    cz = (z0 + z1) / 2.0
+    rx = max(1.0, (x1 - x0) / 2.0)
+    rz = max(1.0, (z1 - z0) / 2.0)
+    outer_rx = rx + 0.35
+    outer_rz = rz + 0.35
+    inner_rx = max(1.0, rx * 0.45)
+    inner_rz = max(1.0, rz * 0.45)
+
+    cells: set[tuple[int, int]] = set()
+    for x in range(x0, x1 + 1):
+        for z in range(z0, z1 + 1):
+            dx = x - cx
+            dz = z - cz
+            if (dx / outer_rx) ** 2 + (dz / outer_rz) ** 2 <= 1.0:
+                if shape == "ring" and (dx / inner_rx) ** 2 + (dz / inner_rz) ** 2 < 1.0:
+                    continue
+                cells.add((x, z))
+    return cells
+
+
+def mask_perimeter(mask: set[tuple[int, int]]) -> set[tuple[int, int]]:
+    """Return all cells in ``mask`` that have at least one 4-neighbor outside ``mask``."""
+    return {
+        (x, z)
+        for (x, z) in mask
+        if any((x + dx, z + dz) not in mask for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+    }
+
+
+def select_radial_anchors(
+    x0: int,
+    x1: int,
+    z0: int,
+    z1: int,
+    perimeter: set[tuple[int, int]],
+) -> set[tuple[int, int]]:
+    """Pick symmetric structural pillar anchors on a circular/ring perimeter."""
+    cx = (x0 + x1) // 2
+    cz = (z0 + z1) // 2
+    rx = max(1, (x1 - x0) // 2)
+    rz = max(1, (z1 - z0) // 2)
+
+    targets = (
+        (cx - 1, z0),
+        (cx + 1, z0),
+        (cx, z1),
+        (x0, cz),
+        (x1, cz),
+        (cx - int(round(rx * 0.707)), cz - int(round(rz * 0.707))),
+        (cx + int(round(rx * 0.707)), cz - int(round(rz * 0.707))),
+        (cx - int(round(rx * 0.707)), cz + int(round(rz * 0.707))),
+        (cx + int(round(rx * 0.707)), cz + int(round(rz * 0.707))),
+    )
+    anchors: set[tuple[int, int]] = set()
+    for tx, tz in targets:
+        nearest = min(perimeter, key=lambda pt: (pt[0] - tx) ** 2 + (pt[1] - tz) ** 2)
+        anchors.add(nearest)
+    return anchors
+
+
+def build_masked_platform(
+    blocks: BlockGrid,
+    mask: set[tuple[int, int]],
+    perimeter: set[tuple[int, int]],
+    y: int,
+    *,
+    fill_block: str,
+    edge_palette: tuple[str, ...] | None = None,
+    anchor_points: set[tuple[int, int]] = frozenset(),
+    anchor_block: str | None = None,
+) -> None:
+    """Build a shaped floor at ``y`` with textured perimeter and anchor bases."""
+    for x, z in mask:
+        if (x, z) in anchor_points and anchor_block is not None:
+            blocks[(x, y, z)] = anchor_block
+        elif (x, z) in perimeter and edge_palette is not None:
+            blocks[(x, y, z)] = pick_textured_block(x, y, z, edge_palette)
+        else:
+            blocks[(x, y, z)] = fill_block
+
+
+def build_masked_shell(
+    blocks: BlockGrid,
+    perimeter: set[tuple[int, int]],
+    y0: int,
+    y1: int,
+    *,
+    wall_block: str | Callable[[int, int, int], str],
+    anchor_points: set[tuple[int, int]] = frozenset(),
+    pillar_block: str | None = None,
+    top_ring_block: str | None = None,
+    mid_ring_y: int | None = None,
+    mid_ring_block: str | None = None,
+    pillars_only: bool = False,
+) -> None:
+    """Build a shaped perimeter wall/glass shell with structural pillars and beam rings."""
+    resolve = wall_block if callable(wall_block) else (lambda _x, _y, _z: wall_block)
+    for y in range(y0, y1 + 1):
+        for x, z in perimeter:
+            if (x, z) in anchor_points and pillar_block is not None:
+                blocks[(x, y, z)] = pillar_block
+            elif y == y1 and top_ring_block is not None:
+                blocks[(x, y, z)] = top_ring_block
+            elif mid_ring_y is not None and y == mid_ring_y and mid_ring_block is not None:
+                blocks[(x, y, z)] = mid_ring_block
+            elif not pillars_only:
+                blocks[(x, y, z)] = resolve(x, y, z)
+
+
+def build_domed_roof(
+    blocks: BlockGrid,
+    x0: int,
+    x1: int,
+    z0: int,
+    z1: int,
+    base_y: int,
+    *,
+    dome_block: str,
+    rib_block: str,
+    eave_slab_block: str,
+    overhang: int = 1,
+    use_ribs: bool = True,
+    oculus_light_block: str | None = None,
+    hanging_lantern_block: str | None = None,
+) -> None:
+    """Build a hollow stepped circular/elliptical dome with optional ribs and lighting."""
+    cx = (x0 + x1) // 2
+    cz = (z0 + z1) // 2
+    half_span = min(x1 - x0, z1 - z0) // 2
+
+    if overhang > 0:
+        outer = footprint_mask(
+            x0 - overhang, x1 + overhang, z0 - overhang, z1 + overhang, "circle"
+        )
+        inner = footprint_mask(x0, x1, z0, z1, "circle")
+        for x, z in outer - inner:
+            blocks[(x, base_y - 1, z)] = eave_slab_block
+
+    for step in range(half_span):
+        y = base_y + step
+        lx0, lx1 = x0 + step, x1 - step
+        lz0, lz1 = z0 + step, z1 - step
+        layer = footprint_mask(lx0, lx1, lz0, lz1, "circle")
+        next_layer = (
+            footprint_mask(lx0 + 1, lx1 - 1, lz0 + 1, lz1 - 1, "circle")
+            if step + 1 < half_span
+            else set()
+        )
+        for x, z in layer - next_layer:
+            is_rib = use_ribs and (
+                x == cx or z == cz or abs(x - cx) == abs(z - cz)
+            )
+            blocks[(x, y, z)] = rib_block if is_rib else dome_block
+
+    peak_y = base_y + half_span
+    blocks[(cx, peak_y, cz)] = eave_slab_block
+    if oculus_light_block is not None and half_span >= 2:
+        blocks[(cx, peak_y - 1, cz)] = oculus_light_block
+    if hanging_lantern_block is not None and half_span >= 3:
+        blocks[(cx, peak_y - 2, cz)] = hanging_lantern_block

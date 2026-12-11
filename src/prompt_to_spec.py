@@ -14,15 +14,20 @@ try:
     from build_spec import (
         CABIN_JSON_SCHEMA,
         MAX_LENGTH,
+        MAX_RADIUS,
         MAX_STORIES,
         MAX_WALL_HEIGHT,
         MAX_WIDTH,
+        MIN_RADIUS,
         MIN_SIZE,
         MIN_STORIES,
         MIN_WALL_HEIGHT,
         CabinSpec,
         VALID_FOUNDATIONS,
+        VALID_FRAME_STYLES,
+        VALID_LIGHTING,
         VALID_ROOF_STYLES,
+        VALID_SHAPES,
         VALID_WALL_MATERIALS,
         VALID_WALL_MODES,
         VALID_WINDOW_STYLES,
@@ -34,15 +39,20 @@ except ImportError:
     from src.build_spec import (
         CABIN_JSON_SCHEMA,
         MAX_LENGTH,
+        MAX_RADIUS,
         MAX_STORIES,
         MAX_WALL_HEIGHT,
         MAX_WIDTH,
+        MIN_RADIUS,
         MIN_SIZE,
         MIN_STORIES,
         MIN_WALL_HEIGHT,
         CabinSpec,
         VALID_FOUNDATIONS,
+        VALID_FRAME_STYLES,
+        VALID_LIGHTING,
         VALID_ROOF_STYLES,
+        VALID_SHAPES,
         VALID_WALL_MATERIALS,
         VALID_WALL_MODES,
         VALID_WINDOW_STYLES,
@@ -60,13 +70,16 @@ Rules:
 1. Reply with ONLY valid JSON (no markdown code fences, no extra text or explanations).
 2. Use only the allowed keys and valid options listed below.
 3. For any detail the user does not specify, use the default value.
-4. Keep "width" as an odd integer between {MIN_SIZE} and {MAX_WIDTH}, "length" as an odd integer between {MIN_SIZE} and {MAX_LENGTH}, "stories" as 1 or 2, and "wall_height" between {MIN_WALL_HEIGHT} and {MAX_WALL_HEIGHT}.
-5. For watchtowers or towers, use a compact footprint (e.g. 7x7), taller "wall_height" (10-14), "wall_material": "stone" when stone/cobblestone is requested, and "has_balcony": true when a balcony or lookout ledge is mentioned.
-6. Use "wall_mode": "pillars" for open-air pavilions/gazebos, "open_front" for 3-walled open-front builds, and "has_porch": true when a front porch or veranda is mentioned.
-7. Enforce material contrast: set "roof_material" to a darker contrasting wood ("spruce" or "dark_oak") when "primary_wood" is light ("birch" or "oak"), unless the user requests a specific roof wood. Keep "stripped_logs": true for clean structural beams.
-8. For two-story houses/farmhouses/manors, set "stories": 2, "wall_height": 8, and scale footprint (e.g. 13x11 to 15x13). For barns/storage halls, use longer footprints (e.g. 13x17). For blacksmiths/workshops/forges, set "has_forge": true and "has_chimney": true.
+4. Keep "width" as an odd integer between {MIN_SIZE} and {MAX_WIDTH}, "length" as an odd integer between {MIN_SIZE} and {MAX_LENGTH}, "stories" as 1 or 2, "radius" as 0 (for rect) or {MIN_RADIUS}-{MAX_RADIUS} (for circle/ring), and "wall_height" between {MIN_WALL_HEIGHT} and {MAX_WALL_HEIGHT}.
+5. For circular, round, dome, lighthouse, or ring bases, set "shape": "circle" or "ring", set "radius" (e.g. 5 for 11x11), choose "frame_style" ("ribs" for glass/domed bases, "stacked" for lighthouses/tiered towers, "post_beam" otherwise), and use "roof_style": "dome" (or "flat_roof" if requested).
+6. For glass structures (greenhouses, observatories, glass bases), set "wall_material": "glass" and pair with a contrasting wood frame ("trim_wood" and "roof_material"). Set "lighting": "warm" when warm lighting, lanterns, or glowing accents are mentioned.
+7. For watchtowers or towers, use a compact footprint (e.g. 7x7), taller "wall_height" (10-14), "wall_material": "stone" when stone/cobblestone is requested, and "has_balcony": true when a balcony or lookout ledge is mentioned.
+8. Use "wall_mode": "pillars" for open-air pavilions/gazebos, "open_front" for 3-walled open-front builds, and "has_porch": true when a front porch or veranda is mentioned.
+9. For two-story houses/farmhouses/manors, set "stories": 2, "wall_height": 8, and scale footprint (e.g. 13x11 to 15x13). For barns/storage halls, use longer footprints (e.g. 13x17). For blacksmiths/workshops/forges, set "has_forge": true and "has_chimney": true.
 
 Allowed values:
+- shape: {", ".join(VALID_SHAPES)}
+- frame_style: {", ".join(VALID_FRAME_STYLES)}
 - roof_style: {", ".join(VALID_ROOF_STYLES)}
 - primary_wood: {", ".join(VALID_WOODS)}
 - trim_wood: {", ".join(VALID_WOODS)}
@@ -75,6 +88,7 @@ Allowed values:
 - wall_material: {", ".join(VALID_WALL_MATERIALS)}
 - wall_mode: {", ".join(VALID_WALL_MODES)}
 - window_style: {", ".join(VALID_WINDOW_STYLES)}
+- lighting: {", ".join(VALID_LIGHTING)}
 
 JSON Schema:
 {json.dumps(CABIN_JSON_SCHEMA, indent=2)}
@@ -115,6 +129,46 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
     if not isinstance(raw_data, dict):
         return defaults
 
+    shape = _sanitize_choice(
+        raw_data.get("shape", defaults["shape"]),
+        defaults["shape"],
+        VALID_SHAPES,
+    )
+    raw_radius = _sanitize_int_range(
+        raw_data.get("radius", defaults["radius"]),
+        defaults["radius"],
+        0,
+        MAX_RADIUS,
+    )
+    frame_style = _sanitize_choice(
+        raw_data.get("frame_style", defaults["frame_style"]),
+        defaults["frame_style"],
+        VALID_FRAME_STYLES,
+    )
+    width = _sanitize_odd_int(
+        raw_data.get("width", defaults["width"]),
+        defaults["width"],
+        MIN_SIZE,
+        MAX_WIDTH,
+    )
+    length = _sanitize_odd_int(
+        raw_data.get("length", defaults["length"]),
+        defaults["length"],
+        MIN_SIZE,
+        MAX_LENGTH,
+    )
+    if shape in ("circle", "ring"):
+        if raw_radius > 0:
+            radius = max(MIN_RADIUS, raw_radius)
+            if "width" not in raw_data:
+                width = (2 * radius) + 1
+            if "length" not in raw_data:
+                length = (2 * radius) + 1
+        else:
+            radius = (min(width, length) - 1) // 2
+    else:
+        radius = 0
+
     primary_wood = _sanitize_choice(
         raw_data.get("primary_wood", defaults["primary_wood"]),
         defaults["primary_wood"],
@@ -128,33 +182,28 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
         MAX_STORIES,
     )
     default_wall_height = 8 if stories == 2 else defaults["wall_height"]
+    raw_wall_height = raw_data.get("wall_height", raw_data.get("height", default_wall_height))
     wall_height = _sanitize_int_range(
-        raw_data.get("wall_height", default_wall_height),
+        raw_wall_height,
         default_wall_height,
         MIN_WALL_HEIGHT,
         MAX_WALL_HEIGHT,
     )
     if stories == 2 and wall_height < 7:
         wall_height = 8
+    default_roof_style = "dome" if shape in ("circle", "ring") else defaults["roof_style"]
 
     return {
-        "width": _sanitize_odd_int(
-            raw_data.get("width", defaults["width"]),
-            defaults["width"],
-            MIN_SIZE,
-            MAX_WIDTH,
-        ),
-        "length": _sanitize_odd_int(
-            raw_data.get("length", defaults["length"]),
-            defaults["length"],
-            MIN_SIZE,
-            MAX_LENGTH,
-        ),
+        "width": width,
+        "length": length,
+        "shape": shape,
+        "radius": radius,
+        "frame_style": frame_style,
         "stories": stories,
         "wall_height": wall_height,
         "roof_style": _sanitize_choice(
-            raw_data.get("roof_style", defaults["roof_style"]),
-            defaults["roof_style"],
+            raw_data.get("roof_style", default_roof_style),
+            default_roof_style,
             VALID_ROOF_STYLES,
         ),
         "primary_wood": primary_wood,
@@ -187,6 +236,11 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
             raw_data.get("window_style", defaults["window_style"]),
             defaults["window_style"],
             VALID_WINDOW_STYLES,
+        ),
+        "lighting": _sanitize_choice(
+            raw_data.get("lighting", defaults["lighting"]),
+            defaults["lighting"],
+            VALID_LIGHTING,
         ),
         "stripped_logs": _sanitize_bool(
             raw_data.get("stripped_logs", defaults["stripped_logs"]),
@@ -293,6 +347,12 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     text = prompt.lower()
     spec_data = CabinSpec().to_dict()
     is_tower = any(kw in text for kw in ("watchtower", "tower"))
+    is_lighthouse = "lighthouse" in text
+    is_ring = any(kw in text for kw in ("ring", "donut", "doughnut", "courtyard", "atrium"))
+    is_circle = (
+        is_lighthouse
+        or any(kw in text for kw in ("circular", "circle", "round", "rotunda", "dome", "observatory"))
+    )
     is_manor = any(kw in text for kw in ("manor", "mansion", "estate", "villa"))
     is_farmhouse = "farmhouse" in text
     is_barn = any(kw in text for kw in ("barn", "storage hall", "warehouse", "longhouse"))
@@ -314,11 +374,29 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     )
     is_large = "large" in text or "big" in text
 
-    # Footprint size keywords (explicit NxM > structure preset > small/large > default)
+    if is_ring:
+        spec_data["shape"] = "ring"
+    elif is_circle:
+        spec_data["shape"] = "circle"
+
+    # Footprint size keywords (explicit radius / NxM > shape & structure preset > small/large > default)
+    radius_match = re.search(r"\bradius\s*(?:of\s*)?(\d+)\b", text)
     dim_match = re.search(r"\b(\d+)\s*x\s*(\d+)\b", text)
-    if dim_match:
+    if radius_match and spec_data["shape"] in ("circle", "ring"):
+        radius = max(MIN_RADIUS, min(MAX_RADIUS, int(radius_match.group(1))))
+        spec_data["radius"] = radius
+        spec_data["width"] = (2 * radius) + 1
+        spec_data["length"] = (2 * radius) + 1
+    elif dim_match:
         spec_data["width"] = _snap_odd(int(dim_match.group(1)), MIN_SIZE, MAX_WIDTH)
         spec_data["length"] = _snap_odd(int(dim_match.group(2)), MIN_SIZE, MAX_LENGTH)
+        if spec_data["shape"] in ("circle", "ring"):
+            spec_data["radius"] = (min(spec_data["width"], spec_data["length"]) - 1) // 2
+    elif spec_data["shape"] in ("circle", "ring"):
+        radius = 3 if "small" in text else (6 if is_large else (4 if is_lighthouse else 5))
+        spec_data["radius"] = radius
+        spec_data["width"] = (2 * radius) + 1
+        spec_data["length"] = (2 * radius) + 1
     elif "small" in text:
         spec_data["width"] = 7
         spec_data["length"] = 7
@@ -342,8 +420,12 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["length"] = 7
 
     # Vertical height and story count
-    if is_tower:
-        spec_data["wall_height"] = 12 if ("tall" in text or "high" in text) else 10
+    height_match = re.search(r"\b(\d+)\s*blocks?\s*tall\b|\bheight\s*(?:of\s*)?(\d+)\b", text)
+    if height_match:
+        raw_h = int(height_match.group(1) or height_match.group(2))
+        spec_data["wall_height"] = max(MIN_WALL_HEIGHT, min(MAX_WALL_HEIGHT, raw_h))
+    elif is_lighthouse or is_tower:
+        spec_data["wall_height"] = 12 if ("tall" in text or "high" in text or is_lighthouse) else 10
     elif is_two_story:
         spec_data["stories"] = 2
         spec_data["wall_height"] = 8
@@ -351,10 +433,12 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["wall_height"] = 6
     elif is_blacksmith:
         spec_data["wall_height"] = 4
+    elif spec_data["shape"] in ("circle", "ring"):
+        spec_data["wall_height"] = 4
     elif "tall" in text or "high ceiling" in text:
         spec_data["wall_height"] = 4
 
-    # Check explicit "<wood> trim" and "<wood> roof" first, then strip them
+    # Check explicit "<wood> trim", "<wood> frame", and "<wood> roof" first, then strip them
     trim_wood: str | None = None
     roof_material: str | None = None
     text_for_primary = text
@@ -364,10 +448,11 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         ("birch", "birch"),
         ("oak", "oak"),
     ):
-        trim_phrase = f"{label} trim"
-        if trim_phrase in text_for_primary and trim_wood is None:
-            trim_wood = wood_id
-            text_for_primary = text_for_primary.replace(trim_phrase, "")
+        for suffix in ("trim", "frame"):
+            phrase = f"{label} {suffix}"
+            if phrase in text_for_primary and trim_wood is None:
+                trim_wood = wood_id
+                text_for_primary = text_for_primary.replace(phrase, "")
         roof_phrase = f"{label} roof"
         if roof_phrase in text_for_primary and roof_material is None:
             roof_material = wood_id
@@ -385,8 +470,8 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
             break
 
     spec_data["trim_wood"] = trim_wood or spec_data["primary_wood"]
-    spec_data["roof_material"] = roof_material or contrasting_roof_wood(
-        spec_data["primary_wood"]
+    spec_data["roof_material"] = roof_material or (
+        trim_wood if trim_wood and spec_data["shape"] in ("circle", "ring") else contrasting_roof_wood(spec_data["primary_wood"])
     )
     if "bark log" in text or "unstripped" in text:
         spec_data["stripped_logs"] = False
@@ -419,15 +504,24 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
             "cobblestone and ",
         )
     ) or (
-        (is_tower or is_blacksmith)
+        (is_tower or is_blacksmith or is_lighthouse)
         and any(
             kw in text_without_foundation
             for kw in ("cobblestone", "stone", "deepslate", "mossy")
         )
     ):
         spec_data["wall_material"] = "stone"
+    elif "glass" in text.replace("no glass", ""):
+        spec_data["wall_material"] = "glass"
 
-    # Roof, wall enclosure mode, windows, porch, balcony, forge, chimney, and snow
+    # Frame style, roof, wall enclosure mode, windows, lighting, and features
+    if is_lighthouse or any(kw in text for kw in ("stacked", "tiered", "pagoda")):
+        spec_data["frame_style"] = "stacked"
+    elif any(kw in text for kw in ("rib", "ribs", "ribbed", "geodesic", "conservatory")) or (
+        spec_data["shape"] in ("circle", "ring") and spec_data["wall_material"] == "glass"
+    ):
+        spec_data["frame_style"] = "ribs"
+
     if any(
         kw in text
         for kw in (
@@ -447,6 +541,11 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
 
     if "flat roof" in text or "flat-roof" in text:
         spec_data["roof_style"] = "flat_roof"
+    elif spec_data["shape"] in ("circle", "ring") or "dome" in text:
+        spec_data["roof_style"] = "dome"
+
+    if any(kw in text for kw in ("warm light", "warm lighting", "glowing", "cozy light", "shroomlight", "lanterns")):
+        spec_data["lighting"] = "warm"
 
     if "open window" in text or "no glass" in text:
         spec_data["window_style"] = "open"
@@ -481,17 +580,24 @@ def format_build_plan(spec: CabinSpec, layout: CabinLayout) -> str:
         if spec.wall_mode == "pillars"
         else f"{spec.foundation_block} walls"
         if spec.wall_material == "stone"
+        else "glass shell"
+        if spec.wall_material == "glass"
         else f"{spec.primary_wood}_planks walls"
     )
     if spec.wall_mode == "open_front":
         wall_desc += " (open front)"
     beam_label = f"stripped_{spec.trim_wood}_log" if spec.stripped_logs else f"{spec.trim_wood}_log"
+    shape_desc = (
+        f"{spec.shape} (radius={spec.radius})" if spec.shape in ("circle", "ring") else spec.shape
+    )
     lines = [
         "Build Plan:",
-        f"- Base & height: {spec.width}x{spec.length} footprint, stories={spec.stories}, wall_height={spec.wall_height}",
-        f"- Materials: {wall_desc}, {beam_label} beams, {spec.foundation_block} textured stone",
+        f"- Shape & size: {shape_desc}, {spec.width}x{spec.length} footprint, stories={spec.stories}, wall_height={spec.wall_height}",
+        f"- Materials & frame: {wall_desc}, {spec.frame_style} frame ({beam_label}), {spec.foundation_block} textured stone",
         f"- Roof: {spec.roof_style} in {spec.roof_material} (y={layout.roof_base_y} to y={layout.roof_peak_y})",
     ]
+    if spec.lighting == "warm":
+        lines.append("- Lighting: warm shroomlight & lantern accents")
     if spec.stories == 2:
         lines.append(
             f"- Second floor: {spec.primary_wood} deck at y={layout.second_floor_y} with interior ladder access"

@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Any
 
 VALID_WOODS = ("spruce", "oak", "dark_oak", "birch")
-VALID_WALL_MATERIALS = ("wood", "stone")
+VALID_SHAPES = ("rect", "circle", "ring")
+VALID_FRAME_STYLES = ("post_beam", "ribs", "stacked")
+VALID_WALL_MATERIALS = ("wood", "stone", "glass")
 VALID_WALL_MODES = ("enclosed", "open_front", "pillars")
 VALID_FOUNDATIONS = (
     "cobblestone",
@@ -14,8 +16,9 @@ VALID_FOUNDATIONS = (
     "mossy_cobblestone",
     "deepslate_bricks",
 )
-VALID_ROOF_STYLES = ("pitched_gable", "flat_roof")
+VALID_ROOF_STYLES = ("pitched_gable", "flat_roof", "dome")
 VALID_WINDOW_STYLES = ("framed_panes", "simple_panes", "open")
+VALID_LIGHTING = ("standard", "warm")
 
 MIN_SIZE = 7
 MAX_WIDTH = 17
@@ -25,6 +28,8 @@ MIN_WALL_HEIGHT = 3
 MAX_WALL_HEIGHT = 20
 MIN_STORIES = 1
 MAX_STORIES = 2
+MIN_RADIUS = 3
+MAX_RADIUS = 8
 
 CONTRAST_ROOF_WOODS: dict[str, str] = {
     "birch": "spruce",
@@ -56,6 +61,25 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
             "maximum": MAX_LENGTH,
             "description": "Odd cabin footprint length in blocks (Z axis, up to 21).",
             "default": 9,
+        },
+        "shape": {
+            "type": "string",
+            "enum": list(VALID_SHAPES),
+            "description": "Footprint geometry: 'rect', 'circle', or 'ring' (hollow circular atrium).",
+            "default": "rect",
+        },
+        "radius": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": MAX_RADIUS,
+            "description": "Radius in blocks for circle/ring shapes (3-8, or 0 to derive from width/length).",
+            "default": 0,
+        },
+        "frame_style": {
+            "type": "string",
+            "enum": list(VALID_FRAME_STYLES),
+            "description": "Structural framing: 'post_beam', 'ribs' (arched roof ribs), or 'stacked' (tiered rings).",
+            "default": "post_beam",
         },
         "stories": {
             "type": "integer",
@@ -100,8 +124,14 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
         "wall_material": {
             "type": "string",
             "enum": list(VALID_WALL_MATERIALS),
-            "description": "Use 'wood' planks for cabins/lodges/stalls or 'stone' (matching foundation_block) for stone towers.",
+            "description": "Use 'wood' planks, 'stone' (matching foundation_block), or 'glass' shell.",
             "default": "wood",
+        },
+        "lighting": {
+            "type": "string",
+            "enum": list(VALID_LIGHTING),
+            "description": "Use 'standard' or 'warm' (extra lanterns and shroomlight floor/ceiling accents).",
+            "default": "standard",
         },
         "wall_mode": {
             "type": "string",
@@ -142,10 +172,13 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
 
 @dataclass(frozen=True)
 class CabinSpec:
-    """Validated settings for generating a cabin schematic from JSON."""
+    """Validated settings for generating a building schematic from JSON."""
 
     width: int = 9
     length: int = 9
+    shape: str = "rect"
+    radius: int = 0
+    frame_style: str = "post_beam"
     stories: int = 1
     wall_height: int = 3
     roof_style: str = "pitched_gable"
@@ -156,6 +189,7 @@ class CabinSpec:
     wall_material: str = "wood"
     wall_mode: str = "enclosed"
     window_style: str = "framed_panes"
+    lighting: str = "standard"
     stripped_logs: bool = True
     has_chimney: bool = False
     has_forge: bool = False
@@ -180,12 +214,35 @@ class CabinSpec:
 
         defaults = cls()
 
+        shape = _validate_choice(
+            data.get("shape", defaults.shape), "shape", VALID_SHAPES
+        )
+        raw_radius = _validate_int_range(
+            data.get("radius", defaults.radius), "radius", 0, MAX_RADIUS
+        )
+        frame_style = _validate_choice(
+            data.get("frame_style", defaults.frame_style),
+            "frame_style",
+            VALID_FRAME_STYLES,
+        )
         width = _validate_odd_int(
             data.get("width", defaults.width), "width", MIN_SIZE, MAX_WIDTH
         )
         length = _validate_odd_int(
             data.get("length", defaults.length), "length", MIN_SIZE, MAX_LENGTH
         )
+        if shape in ("circle", "ring"):
+            if raw_radius > 0:
+                radius = max(MIN_RADIUS, raw_radius)
+                if "width" not in data:
+                    width = (2 * radius) + 1
+                if "length" not in data:
+                    length = (2 * radius) + 1
+            else:
+                radius = (min(width, length) - 1) // 2
+        else:
+            radius = 0
+
         stories = _validate_int_range(
             data.get("stories", defaults.stories),
             "stories",
@@ -201,8 +258,9 @@ class CabinSpec:
         )
         if stories == 2 and wall_height < 7:
             wall_height = 8
+        default_roof_style = "dome" if shape in ("circle", "ring") else defaults.roof_style
         roof_style = _validate_choice(
-            data.get("roof_style", defaults.roof_style),
+            data.get("roof_style", default_roof_style),
             "roof_style",
             VALID_ROOF_STYLES,
         )
@@ -242,6 +300,11 @@ class CabinSpec:
             "window_style",
             VALID_WINDOW_STYLES,
         )
+        lighting = _validate_choice(
+            data.get("lighting", defaults.lighting),
+            "lighting",
+            VALID_LIGHTING,
+        )
         stripped_logs = _validate_bool(
             data.get("stripped_logs", defaults.stripped_logs), "stripped_logs"
         )
@@ -264,6 +327,9 @@ class CabinSpec:
         return cls(
             width=width,
             length=length,
+            shape=shape,
+            radius=radius,
+            frame_style=frame_style,
             stories=stories,
             wall_height=wall_height,
             roof_style=roof_style,
@@ -274,6 +340,7 @@ class CabinSpec:
             wall_material=wall_material,
             wall_mode=wall_mode,
             window_style=window_style,
+            lighting=lighting,
             stripped_logs=stripped_logs,
             has_chimney=has_chimney,
             has_forge=has_forge,
@@ -317,3 +384,6 @@ def load_spec_file(path: Path) -> CabinSpec:
     raw_text = path.read_text(encoding="utf-8")
     data = json.loads(raw_text)
     return CabinSpec.from_dict(data)
+
+
+BuildSpec = CabinSpec
