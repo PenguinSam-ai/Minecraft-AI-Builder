@@ -312,3 +312,84 @@ def place_trapdoor_planter(
 def place_barrel(blocks: BlockGrid, x: int, y: int, z: int, facing: str = "up") -> None:
     """Place a decorative storage barrel."""
     blocks[(x, y, z)] = f"minecraft:barrel[facing={facing},open=false]"
+
+
+def compute_bay_dividers(start: int, end: int) -> tuple[int, ...]:
+    """Return symmetric intermediate timber-pillar positions for walls 11+ blocks long."""
+    span = end - start + 1
+    if span < 11:
+        return ()
+    if span == 11:
+        return (start + 3, end - 3)
+    if span <= 15:
+        return (start + 4, end - 4)
+    if span == 17:
+        return (start + 3, start + 6, end - 6, end - 3)
+    if span == 19:
+        return (start + 4, start + 7, end - 7, end - 4)
+    return (start + 4, start + 8, end - 8, end - 4)
+
+
+def compute_bay_centers(
+    start: int, end: int, dividers: tuple[int, ...]
+) -> tuple[int, ...]:
+    """Return the center coordinate of each wall bay defined by ``dividers``."""
+    posts = (start, *dividers, end)
+    return tuple((posts[i] + posts[i + 1]) // 2 for i in range(len(posts) - 1))
+
+
+def build_interior_floor_with_ladder(
+    blocks: BlockGrid,
+    rx0: int,
+    rx1: int,
+    rz0: int,
+    rz1: int,
+    floor_y: int,
+    *,
+    deck_block: str,
+    beam_block: str,
+    ladder_x: int,
+    ladder_z: int,
+    ladder_facing: str = "west",
+    rail_block: str | None = None,
+) -> None:
+    """Build a wooden upper-story deck with exposed beam joists and a ladder shaft."""
+    ix0, ix1 = rx0 + 1, rx1 - 1
+    iz0, iz1 = rz0 + 1, rz1 - 1
+    if ix1 < ix0 or iz1 < iz0:
+        return
+
+    center_z = (rz0 + rz1) // 2
+    for x in range(ix0, ix1 + 1):
+        for z in range(iz0, iz1 + 1):
+            blocks[(x, floor_y, z)] = beam_block if z == center_z else deck_block
+
+    # Clear the ladder opening and place a continuous climbable ladder from y=1..floor_y
+    blocks[(ladder_x, floor_y, ladder_z)] = AIR
+    for y in range(1, floor_y + 1):
+        blocks[(ladder_x, y, ladder_z)] = f"minecraft:ladder[facing={ladder_facing}]"
+
+    if rail_block is not None:
+        for rx, rz in ((ladder_x - 1, ladder_z), (ladder_x, ladder_z - 1)):
+            if ix0 <= rx <= ix1 and iz0 <= rz <= iz1:
+                blocks[(rx, floor_y + 1, rz)] = rail_block
+
+
+def build_forge_station(
+    blocks: BlockGrid,
+    x: int,
+    y: int,
+    z: int,
+    *,
+    stone_block: str,
+    hood_wall_block: str,
+    facing: str = "north",
+) -> None:
+    """Place a compact blacksmith hearth (campfire, blast furnace, hood, and anvil)."""
+    blocks[(x, y, z)] = "minecraft:campfire[lit=true,signal_fire=false,waterlogged=false]"
+    blocks[(x + 1, y, z)] = f"minecraft:blast_furnace[facing={facing},lit=true]"
+    blocks[(x, y + 1, z)] = AIR
+    blocks[(x + 1, y + 1, z)] = AIR
+    blocks[(x, y + 2, z)] = stone_block
+    blocks[(x + 1, y + 2, z)] = hood_wall_block
+    blocks[(x + 2, y, z)] = "minecraft:anvil[facing=east]"

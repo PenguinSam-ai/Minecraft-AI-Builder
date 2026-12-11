@@ -18,9 +18,13 @@ VALID_ROOF_STYLES = ("pitched_gable", "flat_roof")
 VALID_WINDOW_STYLES = ("framed_panes", "simple_panes", "open")
 
 MIN_SIZE = 7
-MAX_SIZE = 21
+MAX_WIDTH = 17
+MAX_LENGTH = 21
+MAX_SIZE = MAX_LENGTH
 MIN_WALL_HEIGHT = 3
 MAX_WALL_HEIGHT = 20
+MIN_STORIES = 1
+MAX_STORIES = 2
 
 CONTRAST_ROOF_WOODS: dict[str, str] = {
     "birch": "spruce",
@@ -42,16 +46,23 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
         "width": {
             "type": "integer",
             "minimum": MIN_SIZE,
-            "maximum": MAX_SIZE,
-            "description": "Odd cabin footprint width in blocks (X axis).",
+            "maximum": MAX_WIDTH,
+            "description": "Odd cabin footprint width in blocks (X axis, up to 17).",
             "default": 9,
         },
         "length": {
             "type": "integer",
             "minimum": MIN_SIZE,
-            "maximum": MAX_SIZE,
-            "description": "Odd cabin footprint length in blocks (Z axis).",
+            "maximum": MAX_LENGTH,
+            "description": "Odd cabin footprint length in blocks (Z axis, up to 21).",
             "default": 9,
+        },
+        "stories": {
+            "type": "integer",
+            "minimum": MIN_STORIES,
+            "maximum": MAX_STORIES,
+            "description": "Number of interior stories (1 or 2, with second-floor deck and ladder).",
+            "default": 1,
         },
         "wall_height": {
             "type": "integer",
@@ -109,6 +120,11 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
             "default": True,
         },
         "has_chimney": {"type": "boolean", "default": False},
+        "has_forge": {
+            "type": "boolean",
+            "description": "Add a blacksmith forge station (blast furnace, anvil, cauldron, campfire) and tall chimney stack.",
+            "default": False,
+        },
         "snow_roof": {"type": "boolean", "default": False},
         "has_balcony": {
             "type": "boolean",
@@ -130,6 +146,7 @@ class CabinSpec:
 
     width: int = 9
     length: int = 9
+    stories: int = 1
     wall_height: int = 3
     roof_style: str = "pitched_gable"
     primary_wood: str = "spruce"
@@ -141,6 +158,7 @@ class CabinSpec:
     window_style: str = "framed_panes"
     stripped_logs: bool = True
     has_chimney: bool = False
+    has_forge: bool = False
     snow_roof: bool = False
     has_balcony: bool = False
     has_porch: bool = False
@@ -163,17 +181,26 @@ class CabinSpec:
         defaults = cls()
 
         width = _validate_odd_int(
-            data.get("width", defaults.width), "width", MIN_SIZE, MAX_SIZE
+            data.get("width", defaults.width), "width", MIN_SIZE, MAX_WIDTH
         )
         length = _validate_odd_int(
-            data.get("length", defaults.length), "length", MIN_SIZE, MAX_SIZE
+            data.get("length", defaults.length), "length", MIN_SIZE, MAX_LENGTH
         )
+        stories = _validate_int_range(
+            data.get("stories", defaults.stories),
+            "stories",
+            MIN_STORIES,
+            MAX_STORIES,
+        )
+        default_wall_height = 8 if stories == 2 else defaults.wall_height
         wall_height = _validate_int_range(
-            data.get("wall_height", defaults.wall_height),
+            data.get("wall_height", default_wall_height),
             "wall_height",
             MIN_WALL_HEIGHT,
             MAX_WALL_HEIGHT,
         )
+        if stories == 2 and wall_height < 7:
+            wall_height = 8
         roof_style = _validate_choice(
             data.get("roof_style", defaults.roof_style),
             "roof_style",
@@ -221,6 +248,9 @@ class CabinSpec:
         has_chimney = _validate_bool(
             data.get("has_chimney", defaults.has_chimney), "has_chimney"
         )
+        has_forge = _validate_bool(
+            data.get("has_forge", defaults.has_forge), "has_forge"
+        )
         snow_roof = _validate_bool(
             data.get("snow_roof", defaults.snow_roof), "snow_roof"
         )
@@ -234,6 +264,7 @@ class CabinSpec:
         return cls(
             width=width,
             length=length,
+            stories=stories,
             wall_height=wall_height,
             roof_style=roof_style,
             primary_wood=primary_wood,
@@ -245,6 +276,7 @@ class CabinSpec:
             window_style=window_style,
             stripped_logs=stripped_logs,
             has_chimney=has_chimney,
+            has_forge=has_forge,
             snow_roof=snow_roof,
             has_balcony=has_balcony,
             has_porch=has_porch,

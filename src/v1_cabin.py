@@ -16,10 +16,14 @@ try:
         build_beam_frame,
         build_corner_pillars,
         build_flat_roof_deck,
+        build_forge_station,
+        build_interior_floor_with_ladder,
         build_pitched_roof,
         build_platform,
         build_railing_ring,
         build_wall_shell,
+        compute_bay_centers,
+        compute_bay_dividers,
         pick_textured_block,
         place_barrel,
         place_trapdoor_planter,
@@ -33,10 +37,14 @@ except ImportError:
         build_beam_frame,
         build_corner_pillars,
         build_flat_roof_deck,
+        build_forge_station,
+        build_interior_floor_with_ladder,
         build_pitched_roof,
         build_platform,
         build_railing_ring,
         build_wall_shell,
+        compute_bay_centers,
+        compute_bay_dividers,
         pick_textured_block,
         place_barrel,
         place_trapdoor_planter,
@@ -166,6 +174,10 @@ class CabinLayout:
         return max(3, self.spec.wall_height - 3)
 
     @property
+    def second_floor_y(self) -> int:
+        return max(4, self.spec.wall_height // 2)
+
+    @property
     def roof_base_y(self) -> int:
         return self.spec.wall_height + 1
 
@@ -178,7 +190,9 @@ class CabinLayout:
     @property
     def total_height(self) -> int:
         top_y = self.roof_peak_y
-        if self.spec.has_chimney:
+        if self.spec.has_forge:
+            top_y = max(top_y, self.roof_peak_y + 2)
+        elif self.spec.has_chimney:
             top_y = max(top_y, self.roof_peak_y + 1)
         return top_y + 1
 
@@ -214,15 +228,82 @@ def add_floor(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
     )
 
 
+def _resolve_window_positions(
+    layout: CabinLayout,
+    x_dividers: tuple[int, ...],
+    z_dividers: tuple[int, ...],
+) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
+    """Compute centered window coordinates per wall, scaled for multi-bay walls."""
+    center_x = (layout.x_start + layout.x_end) // 2
+    center_z = (layout.z_start + layout.z_end) // 2
+    rx1 = layout.x_end - 1
+
+    if layout.spec.width >= 11:
+        x_centers = compute_bay_centers(layout.x_start, layout.x_end, x_dividers)
+        front_win_xs = tuple(x for x in x_centers if x != center_x)
+        back_win_xs = x_centers
+    elif layout.spec.width >= 9:
+        front_win_xs = (center_x - 2, center_x + 2)
+        back_win_xs = (center_x - 1, center_x, center_x + 1)
+    else:
+        front_win_xs = ()
+        back_win_xs = (center_x,)
+
+    if layout.spec.length >= 11:
+        side_win_zs = compute_bay_centers(layout.z_start, layout.z_end, z_dividers)
+    elif layout.spec.length >= 9:
+        side_win_zs = (center_z - 1, center_z, center_z + 1)
+    else:
+        side_win_zs = (center_z,)
+
+    # Keep the back-right interior ladder column solid on 2-story builds
+    if layout.spec.stories == 2:
+        back_win_xs = tuple(x for x in back_win_xs if x != rx1 - 1)
+
+    return front_win_xs, back_win_xs, side_win_zs
+
+
+def _shutter_positions(
+    centers: tuple[int, ...], dividers: tuple[int, ...]
+) -> tuple[int, ...]:
+    """Place shutters flanking each contiguous window group, skipping bay dividers."""
+    if not centers:
+        return ()
+    center_set = set(centers)
+    divider_set = set(dividers)
+    shutters: list[int] = []
+    for pos in centers:
+        for candidate in (pos - 1, pos + 1):
+            if candidate not in center_set and candidate not in divider_set:
+                shutters.append(candidate)
+    return tuple(dict.fromkeys(shutters))
+
+
 def add_window_framing(
-    blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
+    blocks: BlockGrid,
+    layout: CabinLayout,
+    mat: CabinMaterials,
+    *,
+    base_y: int = 1,
+    include_north_center: bool = False,
 ) -> None:
     """Add recessed exterior sills, top awnings, and side shutters around windows."""
     rx0, rx1 = layout.x_start + 1, layout.x_end - 1
     rz0, rz1 = layout.z_start + 1, layout.z_end - 1
     center_x = (layout.x_start + layout.x_end) // 2
-    center_z = (layout.z_start + layout.z_end) // 2
-    place_awning = layout.spec.wall_height > 3
+    x_dividers = compute_bay_dividers(layout.x_start, layout.x_end)
+    z_dividers = compute_bay_dividers(layout.z_start, layout.z_end)
+    front_win_xs, back_win_xs, side_win_zs = _resolve_window_positions(
+        layout, x_dividers, z_dividers
+    )
+    if include_north_center and center_x not in front_win_xs:
+        front_win_xs = tuple(sorted((*front_win_xs, center_x)))
+    if base_y == 1 and layout.spec.has_forge and layout.spec.has_porch:
+        front_win_xs = tuple(x for x in front_win_xs if x > layout.x_start + 3)
+
+    place_awning = (base_y + 2) < layout.spec.wall_height and not (
+        layout.spec.stories == 2 and base_y + 2 == layout.second_floor_y
+    )
 
     def frame_z_wall(
         wall_z: int,
@@ -232,14 +313,14 @@ def add_window_framing(
     ) -> None:
         trim_z = wall_z - 1 if outward_facing == "north" else wall_z + 1
         for x in window_xs:
-            blocks[(x, 1, trim_z)] = mat.slab_top
+            blocks[(x, base_y, trim_z)] = mat.slab_top
             if place_awning:
-                blocks[(x, 3, trim_z)] = mat.trapdoor(
+                blocks[(x, base_y + 2, trim_z)] = mat.trapdoor(
                     outward_facing, open_vertical=False
                 )
         for x in shutter_xs:
             if rx0 < x < rx1:
-                blocks[(x, 2, trim_z)] = mat.trapdoor(
+                blocks[(x, base_y + 1, trim_z)] = mat.trapdoor(
                     outward_facing, open_vertical=True
                 )
 
@@ -251,51 +332,49 @@ def add_window_framing(
     ) -> None:
         trim_x = wall_x - 1 if outward_facing == "west" else wall_x + 1
         for z in window_zs:
-            blocks[(trim_x, 1, z)] = mat.slab_top
+            blocks[(trim_x, base_y, z)] = mat.slab_top
             if place_awning:
-                blocks[(trim_x, 3, z)] = mat.trapdoor(
+                blocks[(trim_x, base_y + 2, z)] = mat.trapdoor(
                     outward_facing, open_vertical=False
                 )
         for z in shutter_zs:
             if rz0 < z < rz1:
-                blocks[(trim_x, 2, z)] = mat.trapdoor(
+                blocks[(trim_x, base_y + 1, z)] = mat.trapdoor(
                     outward_facing, open_vertical=True
                 )
 
-    if layout.spec.width >= 9:
-        frame_z_wall(
-            rz0,
-            "north",
-            window_xs=(center_x - 2, center_x + 2),
-            shutter_xs=(center_x - 3, center_x - 1, center_x + 1, center_x + 3),
-        )
-        frame_z_wall(
-            rz1,
-            "south",
-            window_xs=(center_x - 1, center_x, center_x + 1),
-            shutter_xs=(center_x - 2, center_x + 2),
-        )
-    else:
-        frame_z_wall(
-            rz1,
-            "south",
-            window_xs=(center_x,),
-            shutter_xs=(center_x - 1, center_x + 1),
-        )
+    frame_z_wall(
+        rz0, "north", front_win_xs, _shutter_positions(front_win_xs, x_dividers)
+    )
+    frame_z_wall(rz1, "south", back_win_xs, _shutter_positions(back_win_xs, x_dividers))
+    side_shutters = _shutter_positions(side_win_zs, z_dividers)
+    frame_x_wall(rx0, "west", side_win_zs, side_shutters)
+    frame_x_wall(rx1, "east", side_win_zs, side_shutters)
 
-    if layout.spec.length >= 9:
-        side_windows: tuple[int, ...] = (center_z - 1, center_z, center_z + 1)
-        side_shutters: tuple[int, ...] = (center_z - 2, center_z + 2)
-    else:
-        side_windows = (center_z,)
-        side_shutters = (center_z - 1, center_z + 1)
-    frame_x_wall(rx0, "west", side_windows, side_shutters)
-    frame_x_wall(rx1, "east", side_windows, side_shutters)
+
+def _add_bay_dividers(
+    blocks: BlockGrid,
+    layout: CabinLayout,
+    mat: CabinMaterials,
+    x_dividers: tuple[int, ...],
+    z_dividers: tuple[int, ...],
+) -> None:
+    """Place vertical timber bay pillars along walls 11+ blocks long."""
+    for y in range(1, layout.spec.wall_height + 1):
+        for dx in x_dividers:
+            blocks[(dx, y, layout.z_start)] = mat.beam_y
+            blocks[(dx, y, layout.z_end)] = mat.beam_y
+        for dz in z_dividers:
+            blocks[(layout.x_start, y, dz)] = mat.beam_y
+            blocks[(layout.x_end, y, dz)] = mat.beam_y
 
 
 def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
-    """Build corner pillars, top beams, and recessed walls according to wall_mode."""
-    # Outer structural frame: stripped/bark corner pillars + top horizontal beam plate
+    """Build corner pillars, bay dividers, top/belt beams, and recessed walls."""
+    x_dividers = compute_bay_dividers(layout.x_start, layout.x_end)
+    z_dividers = compute_bay_dividers(layout.z_start, layout.z_end)
+
+    # Outer structural frame: corner pillars + bay dividers + top horizontal beam plate
     build_corner_pillars(
         blocks,
         layout.x_start,
@@ -306,6 +385,7 @@ def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
         layout.spec.wall_height,
         mat.beam_y,
     )
+    _add_bay_dividers(blocks, layout, mat, x_dividers, z_dividers)
     build_beam_frame(
         blocks,
         layout.x_start,
@@ -317,6 +397,18 @@ def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
         beam_z=mat.beam_z,
         corner_block=mat.beam_y,
     )
+    if layout.spec.stories == 2:
+        build_beam_frame(
+            blocks,
+            layout.x_start,
+            layout.x_end,
+            layout.z_start,
+            layout.z_end,
+            layout.second_floor_y,
+            beam_x=mat.beam_x,
+            beam_z=mat.beam_z,
+            corner_block=mat.beam_y,
+        )
 
     if layout.spec.wall_mode == "pillars":
         brace_y = layout.spec.wall_height - 1
@@ -350,19 +442,25 @@ def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
     center_x = (layout.x_start + layout.x_end) // 2
     center_z = (layout.z_start + layout.z_end) // 2
     use_panes = layout.spec.window_style in ("framed_panes", "simple_panes")
-    front_win_xs = (center_x - 2, center_x + 2) if layout.spec.width >= 9 else ()
-    back_win_xs = (
-        (center_x - 1, center_x, center_x + 1)
-        if layout.spec.width >= 9
-        else (center_x,)
+    front_win_xs, back_win_xs, side_win_zs = _resolve_window_positions(
+        layout, x_dividers, z_dividers
     )
-    side_win_zs = (
-        (center_z - 1, center_z, center_z + 1)
-        if layout.spec.length >= 9
-        else (center_z,)
+    second_win_y = layout.second_floor_y + 2
+    upper_front_win_xs = (
+        tuple(sorted((*front_win_xs, center_x)))
+        if layout.spec.stories == 2
+        else ()
     )
 
     for y in range(1, wall_top + 1):
+        is_ground_win_y = y == 2
+        is_second_win_y = layout.spec.stories == 2 and y == second_win_y
+        is_tower_mid_y = (
+            layout.spec.stories == 1
+            and layout.spec.wall_height >= 8
+            and y == 5
+            and (not layout.spec.has_balcony or y < layout.balcony_y - 1)
+        )
         for x in range(rx0, rx1 + 1):
             for z in range(rz0, rz1 + 1):
                 if not (x in (rx0, rx1) or z in (rz0, rz1)):
@@ -372,38 +470,59 @@ def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
                     blocks[(x, y, z)] = mat.door_lower
                 elif z == rz0 and x == center_x and y == 2:
                     blocks[(x, y, z)] = mat.door_upper
-                elif z == rz0 and x in front_win_xs and y == 2:
+                elif z == rz0 and (
+                    (is_ground_win_y and x in front_win_xs)
+                    or (is_second_win_y and x in upper_front_win_xs)
+                ):
                     blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
-                elif z == rz1 and x in back_win_xs and y == 2:
+                elif z == rz1 and x in back_win_xs and (is_ground_win_y or is_second_win_y):
                     blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
-                elif x in (rx0, rx1) and z in side_win_zs and y == 2:
+                elif x in (rx0, rx1) and z in side_win_zs and (is_ground_win_y or is_second_win_y):
                     blocks[(x, y, z)] = mat.glass_pane_ns if use_panes else AIR
-                elif (
-                    layout.spec.wall_height >= 8
-                    and y == 5
-                    and (not layout.spec.has_balcony or y < layout.balcony_y - 1)
-                    and z in (rz0, rz1)
-                    and x == center_x
-                ):
+                elif is_tower_mid_y and z in (rz0, rz1) and x == center_x:
                     blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
-                elif (
-                    layout.spec.wall_height >= 8
-                    and y == 5
-                    and (not layout.spec.has_balcony or y < layout.balcony_y - 1)
-                    and x in (rx0, rx1)
-                    and z == center_z
-                ):
+                elif is_tower_mid_y and x in (rx0, rx1) and z == center_z:
                     blocks[(x, y, z)] = mat.glass_pane_ns if use_panes else AIR
                 else:
                     blocks[(x, y, z)] = mat.wall_block(x, y, z)
 
     if layout.spec.window_style == "framed_panes":
-        add_window_framing(blocks, layout, mat)
+        add_window_framing(blocks, layout, mat, base_y=1)
+        if layout.spec.stories == 2:
+            add_window_framing(
+                blocks,
+                layout,
+                mat,
+                base_y=layout.second_floor_y + 1,
+                include_north_center=True,
+            )
 
     # Keep the doorway approach (on the recessed step and inside) explicitly clear
     for y in (1, 2):
         blocks[(center_x, y, rz0 - 1)] = AIR
         blocks[(center_x, y, rz0 + 1)] = AIR
+
+
+def add_second_story(
+    blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
+) -> None:
+    """Build the wooden second-floor deck, interior beam joist, and climbable ladder."""
+    rx0, rx1 = layout.x_start + 1, layout.x_end - 1
+    rz0, rz1 = layout.z_start + 1, layout.z_end - 1
+    build_interior_floor_with_ladder(
+        blocks,
+        rx0,
+        rx1,
+        rz0,
+        rz1,
+        layout.second_floor_y,
+        deck_block=mat.planks,
+        beam_block=mat.beam_x,
+        ladder_x=rx1 - 1,
+        ladder_z=rz1 - 1,
+        ladder_facing="north",
+        rail_block=mat.fence,
+    )
 
 
 def add_porch(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
@@ -554,6 +673,8 @@ def add_exterior_details(
 ) -> None:
     """Add organic greenery, trapdoor planters, barrels, and hanging entrance lanterns."""
     center_x = (layout.x_start + layout.x_end) // 2
+    x_dividers = compute_bay_dividers(layout.x_start, layout.x_end)
+    z_dividers = compute_bay_dividers(layout.z_start, layout.z_end)
 
     # Organic leaf clusters tucked beside exterior corners
     blocks[(layout.x_end + 1, 1, layout.z_end)] = "minecraft:oak_leaves[persistent=true]"
@@ -575,7 +696,7 @@ def add_exterior_details(
     if layout.spec.has_porch:
         place_barrel(blocks, layout.x_end - 1, 1, layout.z_start - 1)
 
-    # Trapdoor planters in recessed bays or along the back wall
+    # Trapdoor planters in recessed bays or along long-wall timber dividers
     if layout.spec.wall_mode == "pillars":
         place_trapdoor_planter(
             blocks,
@@ -587,15 +708,35 @@ def add_exterior_details(
             trapdoor_offset=(0, 1),
         )
     else:
-        place_trapdoor_planter(
-            blocks,
-            layout.x_start + 1,
-            1,
-            layout.z_end,
-            foliage_block="minecraft:azalea_leaves[persistent=true]",
-            trapdoor_block=mat.trapdoor("south", open_vertical=True),
-            trapdoor_offset=(0, 1),
-        )
+        if x_dividers:
+            for dx in x_dividers:
+                place_trapdoor_planter(
+                    blocks,
+                    dx,
+                    1,
+                    layout.z_end + 1,
+                    foliage_block="minecraft:azalea_leaves[persistent=true]",
+                    trapdoor_block=mat.trapdoor("south", open_vertical=True),
+                )
+        else:
+            place_trapdoor_planter(
+                blocks,
+                layout.x_start + 1,
+                1,
+                layout.z_end,
+                foliage_block="minecraft:azalea_leaves[persistent=true]",
+                trapdoor_block=mat.trapdoor("south", open_vertical=True),
+                trapdoor_offset=(0, 1),
+            )
+        for dz in z_dividers:
+            place_trapdoor_planter(
+                blocks,
+                layout.x_end + 1,
+                1,
+                dz,
+                foliage_block="minecraft:oak_leaves[persistent=true]",
+                trapdoor_block=mat.trapdoor("east", open_vertical=True),
+            )
         if not layout.spec.has_porch:
             for planter_x in (layout.x_start + 1, layout.x_end - 1):
                 place_trapdoor_planter(
@@ -617,17 +758,51 @@ def add_exterior_details(
         )
 
 
+def add_forge(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
+    """Add a blacksmith forge station (hearth, blast furnace, anvil, and cauldron)."""
+    if layout.spec.has_porch:
+        forge_x = layout.x_start + 1
+        forge_z = layout.z_start - 1
+        build_forge_station(
+            blocks,
+            forge_x,
+            1,
+            forge_z,
+            stone_block=mat.stone_block(forge_x, 3, forge_z),
+            hood_wall_block=mat.chimney_cap,
+            facing="north",
+        )
+        blocks[(layout.x_end - 2, 1, forge_z)] = "minecraft:water_cauldron[level=3]"
+    else:
+        forge_x = layout.x_start + 2
+        forge_z = layout.z_end - 2
+        build_forge_station(
+            blocks,
+            forge_x,
+            1,
+            forge_z,
+            stone_block=mat.stone_block(forge_x, 3, forge_z),
+            hood_wall_block=mat.chimney_cap,
+            facing="north",
+        )
+        blocks[(layout.x_end - 2, 1, forge_z)] = "minecraft:water_cauldron[level=3]"
+
+
 def add_chimney(
     blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
 ) -> None:
-    """Add a textured stone chimney in the back-left corner rising cleanly above the roof."""
+    """Add a textured stone chimney (standard or heavy 2-wide forge chimney)."""
     chimney_x = layout.x_start + 1
     chimney_z = layout.z_end - 1
-    shaft_top_y = layout.roof_peak_y
+    shaft_top_y = layout.roof_peak_y + (1 if layout.spec.has_forge else 0)
 
-    for y in range(1, shaft_top_y + 1):
-        blocks[(chimney_x, y, chimney_z)] = mat.stone_block(chimney_x, y, chimney_z)
+    stack_xs = (chimney_x, chimney_x + 1) if layout.spec.has_forge else (chimney_x,)
+    for cx in stack_xs:
+        for y in range(1, shaft_top_y + 1):
+            blocks[(cx, y, chimney_z)] = mat.stone_block(cx, y, chimney_z)
     blocks[(chimney_x, shaft_top_y + 1, chimney_z)] = mat.chimney_cap
+    if layout.spec.has_forge:
+        blocks[(chimney_x + 1, shaft_top_y + 1, chimney_z)] = mat.chimney_cap
 
 
 def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
@@ -638,6 +813,9 @@ def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
 
     add_floor(blocks, layout, materials)
     add_walls(blocks, layout, materials)
+
+    if spec.stories == 2 and spec.wall_mode != "pillars":
+        add_second_story(blocks, layout, materials)
 
     if spec.has_porch:
         add_porch(blocks, layout, materials)
@@ -652,7 +830,10 @@ def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
 
     add_exterior_details(blocks, layout, materials)
 
-    if spec.has_chimney:
+    if spec.has_forge:
+        add_forge(blocks, layout, materials)
+
+    if spec.has_chimney or spec.has_forge:
         add_chimney(blocks, layout, materials)
 
     return blocks, layout

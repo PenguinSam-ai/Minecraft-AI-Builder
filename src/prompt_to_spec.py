@@ -13,9 +13,12 @@ import urllib.request
 try:
     from build_spec import (
         CABIN_JSON_SCHEMA,
-        MAX_SIZE,
+        MAX_LENGTH,
+        MAX_STORIES,
         MAX_WALL_HEIGHT,
+        MAX_WIDTH,
         MIN_SIZE,
+        MIN_STORIES,
         MIN_WALL_HEIGHT,
         CabinSpec,
         VALID_FOUNDATIONS,
@@ -30,9 +33,12 @@ try:
 except ImportError:
     from src.build_spec import (
         CABIN_JSON_SCHEMA,
-        MAX_SIZE,
+        MAX_LENGTH,
+        MAX_STORIES,
         MAX_WALL_HEIGHT,
+        MAX_WIDTH,
         MIN_SIZE,
+        MIN_STORIES,
         MIN_WALL_HEIGHT,
         CabinSpec,
         VALID_FOUNDATIONS,
@@ -54,10 +60,11 @@ Rules:
 1. Reply with ONLY valid JSON (no markdown code fences, no extra text or explanations).
 2. Use only the allowed keys and valid options listed below.
 3. For any detail the user does not specify, use the default value.
-4. Keep "width" and "length" as odd integers between {MIN_SIZE} and {MAX_SIZE}, and "wall_height" between {MIN_WALL_HEIGHT} and {MAX_WALL_HEIGHT}.
+4. Keep "width" as an odd integer between {MIN_SIZE} and {MAX_WIDTH}, "length" as an odd integer between {MIN_SIZE} and {MAX_LENGTH}, "stories" as 1 or 2, and "wall_height" between {MIN_WALL_HEIGHT} and {MAX_WALL_HEIGHT}.
 5. For watchtowers or towers, use a compact footprint (e.g. 7x7), taller "wall_height" (10-14), "wall_material": "stone" when stone/cobblestone is requested, and "has_balcony": true when a balcony or lookout ledge is mentioned.
 6. Use "wall_mode": "pillars" for open-air pavilions/gazebos, "open_front" for 3-walled open-front builds, and "has_porch": true when a front porch or veranda is mentioned.
 7. Enforce material contrast: set "roof_material" to a darker contrasting wood ("spruce" or "dark_oak") when "primary_wood" is light ("birch" or "oak"), unless the user requests a specific roof wood. Keep "stripped_logs": true for clean structural beams.
+8. For two-story houses/farmhouses/manors, set "stories": 2, "wall_height": 8, and scale footprint (e.g. 13x11 to 15x13). For barns/storage halls, use longer footprints (e.g. 13x17). For blacksmiths/workshops/forges, set "has_forge": true and "has_chimney": true.
 
 Allowed values:
 - roof_style: {", ".join(VALID_ROOF_STYLES)}
@@ -114,26 +121,37 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
         VALID_WOODS,
     )
     default_roof = contrasting_roof_wood(primary_wood)
+    stories = _sanitize_int_range(
+        raw_data.get("stories", defaults["stories"]),
+        defaults["stories"],
+        MIN_STORIES,
+        MAX_STORIES,
+    )
+    default_wall_height = 8 if stories == 2 else defaults["wall_height"]
+    wall_height = _sanitize_int_range(
+        raw_data.get("wall_height", default_wall_height),
+        default_wall_height,
+        MIN_WALL_HEIGHT,
+        MAX_WALL_HEIGHT,
+    )
+    if stories == 2 and wall_height < 7:
+        wall_height = 8
 
     return {
         "width": _sanitize_odd_int(
             raw_data.get("width", defaults["width"]),
             defaults["width"],
             MIN_SIZE,
-            MAX_SIZE,
+            MAX_WIDTH,
         ),
         "length": _sanitize_odd_int(
             raw_data.get("length", defaults["length"]),
             defaults["length"],
             MIN_SIZE,
-            MAX_SIZE,
+            MAX_LENGTH,
         ),
-        "wall_height": _sanitize_int_range(
-            raw_data.get("wall_height", defaults["wall_height"]),
-            defaults["wall_height"],
-            MIN_WALL_HEIGHT,
-            MAX_WALL_HEIGHT,
-        ),
+        "stories": stories,
+        "wall_height": wall_height,
         "roof_style": _sanitize_choice(
             raw_data.get("roof_style", defaults["roof_style"]),
             defaults["roof_style"],
@@ -177,6 +195,10 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
         "has_chimney": _sanitize_bool(
             raw_data.get("has_chimney", defaults["has_chimney"]),
             defaults["has_chimney"],
+        ),
+        "has_forge": _sanitize_bool(
+            raw_data.get("has_forge", defaults["has_forge"]),
+            defaults["has_forge"],
         ),
         "snow_roof": _sanitize_bool(
             raw_data.get("snow_roof", defaults["snow_roof"]),
@@ -261,26 +283,74 @@ def call_llm(
     return content
 
 
+def _snap_odd(value: int, minimum: int, maximum: int) -> int:
+    clamped = max(minimum, min(maximum, value))
+    return clamped if clamped % 2 == 1 else (clamped - 1 if clamped > minimum else minimum)
+
+
 def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     """Simple keyword-based translator so you can test prompts offline without an API key."""
     text = prompt.lower()
     spec_data = CabinSpec().to_dict()
     is_tower = any(kw in text for kw in ("watchtower", "tower"))
+    is_manor = any(kw in text for kw in ("manor", "mansion", "estate", "villa"))
+    is_farmhouse = "farmhouse" in text
+    is_barn = any(kw in text for kw in ("barn", "storage hall", "warehouse", "longhouse"))
+    is_blacksmith = any(kw in text for kw in ("blacksmith", "smithy", "forge"))
+    is_two_story = is_manor or any(
+        kw in text
+        for kw in (
+            "two-story",
+            "two story",
+            "2-story",
+            "2 story",
+            "two stories",
+            "2 stories",
+            "second floor",
+            "upper floor",
+            "double story",
+            "loft",
+        )
+    )
+    is_large = "large" in text or "big" in text
 
-    # Footprint size keywords (towers default to a compact 7x7 base unless sized larger)
-    if "small" in text or "7x7" in text:
+    # Footprint size keywords (explicit NxM > structure preset > small/large > default)
+    dim_match = re.search(r"\b(\d+)\s*x\s*(\d+)\b", text)
+    if dim_match:
+        spec_data["width"] = _snap_odd(int(dim_match.group(1)), MIN_SIZE, MAX_WIDTH)
+        spec_data["length"] = _snap_odd(int(dim_match.group(2)), MIN_SIZE, MAX_LENGTH)
+    elif "small" in text:
         spec_data["width"] = 7
         spec_data["length"] = 7
-    elif "large" in text or "big" in text or "11x11" in text:
+    elif is_barn:
+        spec_data["width"] = 15 if is_large else 13
+        spec_data["length"] = 19 if is_large else 17
+    elif is_manor:
+        spec_data["width"] = 17 if is_large else 15
+        spec_data["length"] = 15 if is_large else 13
+    elif is_farmhouse:
+        spec_data["width"] = 15 if is_large else 13
+        spec_data["length"] = 13 if is_large else 11
+    elif is_blacksmith:
+        spec_data["width"] = 13 if is_large else 11
+        spec_data["length"] = 11
+    elif is_large:
         spec_data["width"] = 11
         spec_data["length"] = 11
-    elif is_tower and "9x9" not in text:
+    elif is_tower:
         spec_data["width"] = 7
         spec_data["length"] = 7
 
-    # Vertical height: towers scale up vertically while cabins/lodges keep cozy heights
+    # Vertical height and story count
     if is_tower:
         spec_data["wall_height"] = 12 if ("tall" in text or "high" in text) else 10
+    elif is_two_story:
+        spec_data["stories"] = 2
+        spec_data["wall_height"] = 8
+    elif is_barn:
+        spec_data["wall_height"] = 6
+    elif is_blacksmith:
+        spec_data["wall_height"] = 4
     elif "tall" in text or "high ceiling" in text:
         spec_data["wall_height"] = 4
 
@@ -345,9 +415,11 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
             "deepslate wall",
             "stone cabin",
             "cobblestone cabin",
+            "stone and ",
+            "cobblestone and ",
         )
     ) or (
-        is_tower
+        (is_tower or is_blacksmith)
         and any(
             kw in text_without_foundation
             for kw in ("cobblestone", "stone", "deepslate", "mossy")
@@ -355,7 +427,7 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     ):
         spec_data["wall_material"] = "stone"
 
-    # Roof, wall enclosure mode, windows, porch, balcony, chimney, and snow
+    # Roof, wall enclosure mode, windows, porch, balcony, forge, chimney, and snow
     if any(
         kw in text
         for kw in (
@@ -381,11 +453,17 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     elif "simple window" in text or "no shutter" in text:
         spec_data["window_style"] = "simple_panes"
 
-    if any(kw in text for kw in ("porch", "veranda", "front deck")):
+    if is_farmhouse or is_manor or any(
+        kw in text for kw in ("porch", "veranda", "front deck")
+    ):
         spec_data["has_porch"] = True
 
     if any(kw in text for kw in ("balcony", "ledge", "lookout deck", "observation deck")):
         spec_data["has_balcony"] = True
+
+    if is_blacksmith:
+        spec_data["has_forge"] = True
+        spec_data["has_chimney"] = True
 
     if "chimney" in text or "fireplace" in text:
         spec_data["has_chimney"] = True
@@ -410,10 +488,14 @@ def format_build_plan(spec: CabinSpec, layout: CabinLayout) -> str:
     beam_label = f"stripped_{spec.trim_wood}_log" if spec.stripped_logs else f"{spec.trim_wood}_log"
     lines = [
         "Build Plan:",
-        f"- Base & height: {spec.width}x{spec.length} footprint, wall_height={spec.wall_height}",
+        f"- Base & height: {spec.width}x{spec.length} footprint, stories={spec.stories}, wall_height={spec.wall_height}",
         f"- Materials: {wall_desc}, {beam_label} beams, {spec.foundation_block} textured stone",
         f"- Roof: {spec.roof_style} in {spec.roof_material} (y={layout.roof_base_y} to y={layout.roof_peak_y})",
     ]
+    if spec.stories == 2:
+        lines.append(
+            f"- Second floor: {spec.primary_wood} deck at y={layout.second_floor_y} with interior ladder access"
+        )
     if spec.has_porch:
         lines.append(
             f"- Porch: 2-block front {spec.primary_wood} deck at y=0 with {spec.trim_wood} fence railing and lanterns"
@@ -423,7 +505,11 @@ def format_build_plan(spec: CabinSpec, layout: CabinLayout) -> str:
             f"- Balcony: 2-block wrap-around {spec.primary_wood} deck at y={layout.balcony_y} "
             f"with {spec.trim_wood} fence railing and upper doorway"
         )
-    if spec.has_chimney:
+    if spec.has_forge:
+        lines.append(
+            f"- Forge: campfire hearth, blast furnace, anvil, cauldron, and tall chimney to y={layout.roof_peak_y + 2}"
+        )
+    elif spec.has_chimney:
         lines.append(f"- Chimney: {spec.foundation_block} shaft to y={layout.roof_peak_y + 1}")
     if spec.snow_roof:
         lines.append("- Snow: snow layer on roof")
