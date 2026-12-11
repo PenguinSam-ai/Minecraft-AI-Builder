@@ -1,0 +1,12 @@
+{
+  "width": 9,
+  "length": 9,
+  "wall_height": 3,
+  "roof_style": "pitched_gable",
+  "primary_wood": "spruce",
+  "trim_wood": "spruce",
+  "foundation_block": "cobblestone",
+  "window_style": "framed_panes",
+  "has_chimney": false,
+  "snow_roof": false
+}

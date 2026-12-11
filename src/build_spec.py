@@ -1,0 +1,203 @@
+"""Schema, safe defaults, and validation for JSON cabin build specs."""
+
+from dataclasses import asdict, dataclass
+import json
+from pathlib import Path
+from typing import Any
+
+VALID_WOODS = ("spruce", "oak", "dark_oak", "birch")
+VALID_FOUNDATIONS = (
+    "cobblestone",
+    "stone_bricks",
+    "mossy_cobblestone",
+    "deepslate_bricks",
+)
+VALID_ROOF_STYLES = ("pitched_gable", "flat_roof")
+VALID_WINDOW_STYLES = ("framed_panes", "simple_panes", "open")
+
+MIN_SIZE = 7
+MAX_SIZE = 21
+MIN_WALL_HEIGHT = 3
+MAX_WALL_HEIGHT = 8
+
+# JSON Schema summary useful both for documentation and LLM system prompts.
+CABIN_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "width": {
+            "type": "integer",
+            "minimum": MIN_SIZE,
+            "maximum": MAX_SIZE,
+            "description": "Odd cabin footprint width in blocks (X axis).",
+            "default": 9,
+        },
+        "length": {
+            "type": "integer",
+            "minimum": MIN_SIZE,
+            "maximum": MAX_SIZE,
+            "description": "Odd cabin footprint length in blocks (Z axis).",
+            "default": 9,
+        },
+        "wall_height": {
+            "type": "integer",
+            "minimum": MIN_WALL_HEIGHT,
+            "maximum": MAX_WALL_HEIGHT,
+            "description": "Interior wall height in blocks above the floor.",
+            "default": 3,
+        },
+        "roof_style": {
+            "type": "string",
+            "enum": list(VALID_ROOF_STYLES),
+            "default": "pitched_gable",
+        },
+        "primary_wood": {
+            "type": "string",
+            "enum": list(VALID_WOODS),
+            "default": "spruce",
+        },
+        "trim_wood": {
+            "type": "string",
+            "enum": list(VALID_WOODS),
+            "default": "spruce",
+        },
+        "foundation_block": {
+            "type": "string",
+            "enum": list(VALID_FOUNDATIONS),
+            "default": "cobblestone",
+        },
+        "window_style": {
+            "type": "string",
+            "enum": list(VALID_WINDOW_STYLES),
+            "default": "framed_panes",
+        },
+        "has_chimney": {"type": "boolean", "default": False},
+        "snow_roof": {"type": "boolean", "default": False},
+    },
+}
+
+
+@dataclass(frozen=True)
+class CabinSpec:
+    """Validated settings for generating a cabin schematic from JSON."""
+
+    width: int = 9
+    length: int = 9
+    wall_height: int = 3
+    roof_style: str = "pitched_gable"
+    primary_wood: str = "spruce"
+    trim_wood: str = "spruce"
+    foundation_block: str = "cobblestone"
+    window_style: str = "framed_panes"
+    has_chimney: bool = False
+    snow_roof: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a plain dictionary matching the JSON schema."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CabinSpec":
+        """Validate a raw dictionary (with safe defaults for omitted fields)."""
+        if not isinstance(data, dict):
+            raise ValueError("Cabin spec must be a JSON object.")
+
+        allowed_keys = set(CABIN_JSON_SCHEMA["properties"].keys())
+        unknown_keys = sorted(set(data.keys()) - allowed_keys)
+        if unknown_keys:
+            raise ValueError(f"Unknown spec field(s): {', '.join(unknown_keys)}")
+
+        defaults = cls()
+
+        width = _validate_odd_int(
+            data.get("width", defaults.width), "width", MIN_SIZE, MAX_SIZE
+        )
+        length = _validate_odd_int(
+            data.get("length", defaults.length), "length", MIN_SIZE, MAX_SIZE
+        )
+        wall_height = _validate_int_range(
+            data.get("wall_height", defaults.wall_height),
+            "wall_height",
+            MIN_WALL_HEIGHT,
+            MAX_WALL_HEIGHT,
+        )
+        roof_style = _validate_choice(
+            data.get("roof_style", defaults.roof_style),
+            "roof_style",
+            VALID_ROOF_STYLES,
+        )
+        primary_wood = _validate_choice(
+            data.get("primary_wood", defaults.primary_wood),
+            "primary_wood",
+            VALID_WOODS,
+        )
+        trim_wood = _validate_choice(
+            data.get("trim_wood", defaults.trim_wood),
+            "trim_wood",
+            VALID_WOODS,
+        )
+        foundation_block = _validate_choice(
+            data.get("foundation_block", defaults.foundation_block),
+            "foundation_block",
+            VALID_FOUNDATIONS,
+        )
+        window_style = _validate_choice(
+            data.get("window_style", defaults.window_style),
+            "window_style",
+            VALID_WINDOW_STYLES,
+        )
+        has_chimney = _validate_bool(
+            data.get("has_chimney", defaults.has_chimney), "has_chimney"
+        )
+        snow_roof = _validate_bool(
+            data.get("snow_roof", defaults.snow_roof), "snow_roof"
+        )
+
+        return cls(
+            width=width,
+            length=length,
+            wall_height=wall_height,
+            roof_style=roof_style,
+            primary_wood=primary_wood,
+            trim_wood=trim_wood,
+            foundation_block=foundation_block,
+            window_style=window_style,
+            has_chimney=has_chimney,
+            snow_roof=snow_roof,
+        )
+
+
+def _validate_int_range(value: Any, name: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"'{name}' must be an integer.")
+    if not (minimum <= value <= maximum):
+        raise ValueError(f"'{name}' must be between {minimum} and {maximum}.")
+    return value
+
+
+def _validate_odd_int(value: Any, name: str, minimum: int, maximum: int) -> int:
+    number = _validate_int_range(value, name, minimum, maximum)
+    if number % 2 == 0:
+        raise ValueError(
+            f"'{name}' must be an odd integer so doors and roofs stay centered."
+        )
+    return number
+
+
+def _validate_choice(value: Any, name: str, choices: tuple[str, ...]) -> str:
+    if not isinstance(value, str) or value not in choices:
+        raise ValueError(f"'{name}' must be one of: {', '.join(choices)}.")
+    return value
+
+
+def _validate_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"'{name}' must be true or false.")
+    return value
+
+
+def load_spec_file(path: Path) -> CabinSpec:
+    """Load and validate a CabinSpec from a JSON file."""
+    raw_text = path.read_text(encoding="utf-8")
+    data = json.loads(raw_text)
+    return CabinSpec.from_dict(data)

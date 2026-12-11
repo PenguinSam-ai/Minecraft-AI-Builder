@@ -1,64 +1,111 @@
-"""Generate a V1 9x9 cozy winter cabin schematic (Sponge Schematic v2)."""
+"""Generate a cabin schematic (.schem) from defaults or a validated JSON spec."""
 
+import argparse
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 import nbtlib
 from nbtlib import ByteArray, Compound, Int, IntArray, Short
 
+try:
+    from build_spec import CabinSpec, load_spec_file
+except ImportError:
+    from src.build_spec import CabinSpec, load_spec_file
+
 # Minecraft 1.20.1 DataVersion (broadly compatible across 1.20+ and 1.21+)
 DATA_VERSION = 3465
-
-# Core cabin block states
 AIR = "minecraft:air"
-COBBLESTONE = "minecraft:cobblestone"
-SPRUCE_PLANKS = "minecraft:spruce_planks"
-SPRUCE_LOG_Y = "minecraft:spruce_log[axis=y]"
-SPRUCE_LOG_Z = "minecraft:spruce_log[axis=z]"
-SPRUCE_SLAB_BOTTOM = "minecraft:spruce_slab[type=bottom]"
-SPRUCE_SLAB_TOP = "minecraft:spruce_slab[type=top]"
-STAIR_EAST = "minecraft:spruce_stairs[facing=east,half=bottom,shape=straight]"
-STAIR_WEST = "minecraft:spruce_stairs[facing=west,half=bottom,shape=straight]"
 
-# Window panes pre-connected along their wall axis so they render cleanly in Litematica
-GLASS_PANE_EW = "minecraft:glass_pane[east=true,west=true]"
-GLASS_PANE_NS = "minecraft:glass_pane[north=true,south=true]"
-
-# Two-block-tall front door (matching facing, hinge, and open=false)
-DOOR_LOWER = "minecraft:spruce_door[facing=south,half=lower,hinge=left,open=false]"
-DOOR_UPPER = "minecraft:spruce_door[facing=south,half=upper,hinge=left,open=false]"
+FOUNDATION_WALL_MAP = {
+    "cobblestone": "minecraft:cobblestone_wall",
+    "stone_bricks": "minecraft:stone_brick_wall",
+    "mossy_cobblestone": "minecraft:mossy_cobblestone_wall",
+    "deepslate_bricks": "minecraft:deepslate_brick_wall",
+}
 
 BlockGrid = dict[tuple[int, int, int], str]
 
 
-def trapdoor(facing: str, *, open_vertical: bool) -> str:
-    """Return a spruce trapdoor block state for window trim or shutters."""
-    open_state = "true" if open_vertical else "false"
-    return f"minecraft:spruce_trapdoor[facing={facing},half=bottom,open={open_state}]"
+@dataclass(frozen=True)
+class CabinMaterials:
+    """Resolved Minecraft block states derived from a CabinSpec."""
+
+    foundation: str
+    chimney_cap: str
+    planks: str
+    log_y: str
+    log_z: str
+    slab_bottom: str
+    slab_top: str
+    stair_east: str
+    stair_west: str
+    door_lower: str
+    door_upper: str
+    glass_pane_ew: str
+    glass_pane_ns: str
+    trim_wood: str
+
+    @classmethod
+    def from_spec(cls, spec: CabinSpec) -> "CabinMaterials":
+        p = spec.primary_wood
+        t = spec.trim_wood
+        return cls(
+            foundation=f"minecraft:{spec.foundation_block}",
+            chimney_cap=FOUNDATION_WALL_MAP[spec.foundation_block],
+            planks=f"minecraft:{p}_planks",
+            log_y=f"minecraft:{t}_log[axis=y]",
+            log_z=f"minecraft:{t}_log[axis=z]",
+            slab_bottom=f"minecraft:{p}_slab[type=bottom]",
+            slab_top=f"minecraft:{t}_slab[type=top]",
+            stair_east=f"minecraft:{p}_stairs[facing=east,half=bottom,shape=straight]",
+            stair_west=f"minecraft:{p}_stairs[facing=west,half=bottom,shape=straight]",
+            door_lower=f"minecraft:{t}_door[facing=south,half=lower,hinge=left,open=false]",
+            door_upper=f"minecraft:{t}_door[facing=south,half=upper,hinge=left,open=false]",
+            glass_pane_ew="minecraft:glass_pane[east=true,west=true]",
+            glass_pane_ns="minecraft:glass_pane[north=true,south=true]",
+            trim_wood=t,
+        )
+
+    def trapdoor(self, facing: str, *, open_vertical: bool) -> str:
+        open_state = "true" if open_vertical else "false"
+        return (
+            f"minecraft:{self.trim_wood}_trapdoor"
+            f"[facing={facing},half=bottom,open={open_state}]"
+        )
 
 
 @dataclass(frozen=True)
-class CabinConfig:
-    """Layout settings for the 9x9 cabin footprint, roof overhang, and trim margin."""
+class CabinLayout:
+    """Computed 3D bounds for a CabinSpec including overhangs and trim margins."""
 
-    cabin_width: int = 9
-    cabin_length: int = 9
-    wall_height: int = 3
+    spec: CabinSpec
     roof_overhang: int = 1
     side_trim_margin: int = 1
 
     @property
     def total_width(self) -> int:
-        return self.cabin_width + (2 * self.side_trim_margin)
+        return self.spec.width + (2 * self.side_trim_margin)
 
     @property
     def total_length(self) -> int:
-        return self.cabin_length + (2 * self.roof_overhang)
+        return self.spec.length + (2 * self.roof_overhang)
+
+    @property
+    def roof_base_y(self) -> int:
+        return self.spec.wall_height + 1
+
+    @property
+    def roof_peak_y(self) -> int:
+        if self.spec.roof_style == "flat_roof":
+            return self.roof_base_y + 1
+        return self.roof_base_y + (self.spec.width // 2)
 
     @property
     def total_height(self) -> int:
-        # Floor (1) + walls + pitched roof layers up to ridge slab cap
-        roof_layers = (self.cabin_width // 2) + 1
-        return 1 + self.wall_height + roof_layers
+        top_y = self.roof_peak_y
+        if self.spec.has_chimney:
+            top_y = max(top_y, self.roof_peak_y + 1)
+        return top_y + 1
 
     @property
     def x_start(self) -> int:
@@ -66,7 +113,7 @@ class CabinConfig:
 
     @property
     def x_end(self) -> int:
-        return self.x_start + self.cabin_width - 1
+        return self.x_start + self.spec.width - 1
 
     @property
     def z_start(self) -> int:
@@ -74,33 +121,35 @@ class CabinConfig:
 
     @property
     def z_end(self) -> int:
-        return self.z_start + self.cabin_length - 1
+        return self.z_start + self.spec.length - 1
 
 
-def add_floor(blocks: BlockGrid, config: CabinConfig) -> None:
-    """Build the y=0 floor with log corners, cobblestone border, and plank interior."""
-    for x in range(config.x_start, config.x_end + 1):
-        for z in range(config.z_start, config.z_end + 1):
-            is_corner = x in (config.x_start, config.x_end) and z in (
-                config.z_start,
-                config.z_end,
+def add_floor(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
+    """Build the y=0 floor with log corners, foundation border, and plank interior."""
+    for x in range(layout.x_start, layout.x_end + 1):
+        for z in range(layout.z_start, layout.z_end + 1):
+            is_corner = x in (layout.x_start, layout.x_end) and z in (
+                layout.z_start,
+                layout.z_end,
             )
-            is_edge = x in (config.x_start, config.x_end) or z in (
-                config.z_start,
-                config.z_end,
+            is_edge = x in (layout.x_start, layout.x_end) or z in (
+                layout.z_start,
+                layout.z_end,
             )
             if is_corner:
-                blocks[(x, 0, z)] = SPRUCE_LOG_Y
+                blocks[(x, 0, z)] = mat.log_y
             elif is_edge:
-                blocks[(x, 0, z)] = COBBLESTONE
+                blocks[(x, 0, z)] = mat.foundation
             else:
-                blocks[(x, 0, z)] = SPRUCE_PLANKS
+                blocks[(x, 0, z)] = mat.planks
 
 
-def add_window_framing(blocks: BlockGrid, config: CabinConfig) -> None:
-    """Add exterior sills, top awnings, and side shutters around all windows."""
-    center_x = (config.x_start + config.x_end) // 2
-    center_z = (config.z_start + config.z_end) // 2
+def add_window_framing(
+    blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
+) -> None:
+    """Add exterior sills, top awnings, and side shutters around windows."""
+    center_x = (layout.x_start + layout.x_end) // 2
+    center_z = (layout.z_start + layout.z_end) // 2
 
     def frame_z_wall(
         wall_z: int,
@@ -110,10 +159,13 @@ def add_window_framing(blocks: BlockGrid, config: CabinConfig) -> None:
     ) -> None:
         trim_z = wall_z - 1 if outward_facing == "north" else wall_z + 1
         for x in window_xs:
-            blocks[(x, 1, trim_z)] = SPRUCE_SLAB_TOP
-            blocks[(x, 3, trim_z)] = trapdoor(outward_facing, open_vertical=False)
+            blocks[(x, 1, trim_z)] = mat.slab_top
+            blocks[(x, 3, trim_z)] = mat.trapdoor(outward_facing, open_vertical=False)
         for x in shutter_xs:
-            blocks[(x, 2, trim_z)] = trapdoor(outward_facing, open_vertical=True)
+            if layout.x_start < x < layout.x_end:
+                blocks[(x, 2, trim_z)] = mat.trapdoor(
+                    outward_facing, open_vertical=True
+                )
 
     def frame_x_wall(
         wall_x: int,
@@ -123,140 +175,178 @@ def add_window_framing(blocks: BlockGrid, config: CabinConfig) -> None:
     ) -> None:
         trim_x = wall_x - 1 if outward_facing == "west" else wall_x + 1
         for z in window_zs:
-            blocks[(trim_x, 1, z)] = SPRUCE_SLAB_TOP
-            blocks[(trim_x, 3, z)] = trapdoor(outward_facing, open_vertical=False)
+            blocks[(trim_x, 1, z)] = mat.slab_top
+            blocks[(trim_x, 3, z)] = mat.trapdoor(outward_facing, open_vertical=False)
         for z in shutter_zs:
-            blocks[(trim_x, 2, z)] = trapdoor(outward_facing, open_vertical=True)
+            if layout.z_start < z < layout.z_end:
+                blocks[(trim_x, 2, z)] = mat.trapdoor(
+                    outward_facing, open_vertical=True
+                )
 
-    # Front wall: two 1-wide windows flanking the doorway
     frame_z_wall(
-        config.z_start,
+        layout.z_start,
         "north",
         window_xs=(center_x - 2, center_x + 2),
         shutter_xs=(center_x - 3, center_x - 1, center_x + 1, center_x + 3),
     )
-    # Back wall: centered 3-wide window
     frame_z_wall(
-        config.z_end,
+        layout.z_end,
         "south",
         window_xs=(center_x - 1, center_x, center_x + 1),
         shutter_xs=(center_x - 2, center_x + 2),
     )
-    # Left and right walls: centered 3-wide windows
     side_windows = (center_z - 1, center_z, center_z + 1)
     side_shutters = (center_z - 2, center_z + 2)
-    frame_x_wall(config.x_start, "west", side_windows, side_shutters)
-    frame_x_wall(config.x_end, "east", side_windows, side_shutters)
+    frame_x_wall(layout.x_start, "west", side_windows, side_shutters)
+    frame_x_wall(layout.x_end, "east", side_windows, side_shutters)
 
 
-def add_walls(blocks: BlockGrid, config: CabinConfig) -> None:
-    """Build walls with spruce log corners, glass pane windows, and a spruce door."""
-    center_x = (config.x_start + config.x_end) // 2
-    center_z = (config.z_start + config.z_end) // 2
+def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
+    """Build walls with log corners, a two-block door, and configured windows."""
+    center_x = (layout.x_start + layout.x_end) // 2
+    center_z = (layout.z_start + layout.z_end) // 2
+    use_panes = layout.spec.window_style in ("framed_panes", "simple_panes")
 
-    for y in range(1, config.wall_height + 1):
-        for x in range(config.x_start, config.x_end + 1):
-            for z in range(config.z_start, config.z_end + 1):
-                is_corner = x in (config.x_start, config.x_end) and z in (
-                    config.z_start,
-                    config.z_end,
+    for y in range(1, layout.spec.wall_height + 1):
+        for x in range(layout.x_start, layout.x_end + 1):
+            for z in range(layout.z_start, layout.z_end + 1):
+                is_corner = x in (layout.x_start, layout.x_end) and z in (
+                    layout.z_start,
+                    layout.z_end,
                 )
-                is_wall = x in (config.x_start, config.x_end) or z in (
-                    config.z_start,
-                    config.z_end,
+                is_wall = x in (layout.x_start, layout.x_end) or z in (
+                    layout.z_start,
+                    layout.z_end,
                 )
                 if not is_wall:
                     continue
 
                 if is_corner:
-                    blocks[(x, y, z)] = SPRUCE_LOG_Y
-                elif z == config.z_start and x == center_x and y == 1:
-                    blocks[(x, y, z)] = DOOR_LOWER
-                elif z == config.z_start and x == center_x and y == 2:
-                    blocks[(x, y, z)] = DOOR_UPPER
+                    blocks[(x, y, z)] = mat.log_y
+                elif z == layout.z_start and x == center_x and y == 1:
+                    blocks[(x, y, z)] = mat.door_lower
+                elif z == layout.z_start and x == center_x and y == 2:
+                    blocks[(x, y, z)] = mat.door_upper
                 elif (
-                    z == config.z_start
+                    z == layout.z_start
                     and x in (center_x - 2, center_x + 2)
                     and y == 2
                 ):
-                    blocks[(x, y, z)] = GLASS_PANE_EW
+                    blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
                 elif (
-                    z == config.z_end
+                    z == layout.z_end
                     and x in (center_x - 1, center_x, center_x + 1)
                     and y == 2
                 ):
-                    blocks[(x, y, z)] = GLASS_PANE_EW
+                    blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
                 elif (
-                    x in (config.x_start, config.x_end)
+                    x in (layout.x_start, layout.x_end)
                     and z in (center_z - 1, center_z, center_z + 1)
                     and y == 2
                 ):
-                    blocks[(x, y, z)] = GLASS_PANE_NS
+                    blocks[(x, y, z)] = mat.glass_pane_ns if use_panes else AIR
                 else:
-                    blocks[(x, y, z)] = SPRUCE_PLANKS
+                    blocks[(x, y, z)] = mat.planks
 
-    add_window_framing(blocks, config)
+    if layout.spec.window_style == "framed_panes":
+        add_window_framing(blocks, layout, mat)
 
     # Keep the doorway approach (just outside and inside the door) explicitly clear
     for y in (1, 2):
-        blocks[(center_x, y, config.z_start - 1)] = AIR
-        blocks[(center_x, y, config.z_start + 1)] = AIR
+        blocks[(center_x, y, layout.z_start - 1)] = AIR
+        blocks[(center_x, y, layout.z_start + 1)] = AIR
 
 
 def add_pitched_gable_roof(
-    blocks: BlockGrid,
-    x_start: int,
-    x_end: int,
-    z_start: int,
-    z_end: int,
-    base_y: int,
-    overhang: int = 1,
+    blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
 ) -> None:
-    """Add a pitched stair gable roof with log-framed gables and a slab ridge cap."""
-    half_span = (x_end - x_start) // 2
-    center_x = x_start + half_span
-    roof_z_start = z_start - overhang
-    roof_z_end = z_end + overhang
+    """Add a pitched stair gable roof with log-framed gables and a ridge cap."""
+    half_span = (layout.x_end - layout.x_start) // 2
+    center_x = layout.x_start + half_span
+    roof_z_start = layout.z_start - layout.roof_overhang
+    roof_z_end = layout.z_end + layout.roof_overhang
 
-    # Sloped stair layers stepping inward from left and right eaves
     for step in range(half_span):
-        y = base_y + step
-        left_x = x_start + step
-        right_x = x_end - step
+        y = layout.roof_base_y + step
+        left_x = layout.x_start + step
+        right_x = layout.x_end - step
 
         for z in range(roof_z_start, roof_z_end + 1):
-            blocks[(left_x, y, z)] = STAIR_EAST
-            blocks[(right_x, y, z)] = STAIR_WEST
+            blocks[(left_x, y, z)] = mat.stair_east
+            blocks[(right_x, y, z)] = mat.stair_west
 
-        # On front and back wall planes, frame angled gable edges with logs and fill planks
-        for gable_z in (z_start, z_end):
+        for gable_z in (layout.z_start, layout.z_end):
             for x in range(left_x + 1, right_x):
                 is_gable_edge = x in (left_x + 1, right_x - 1)
-                blocks[(x, y, gable_z)] = SPRUCE_LOG_Y if is_gable_edge else SPRUCE_PLANKS
+                blocks[(x, y, gable_z)] = mat.log_y if is_gable_edge else mat.planks
 
-    # Continuous timber ridge beam + half-slab ridge cap along the roof peak
-    ridge_beam_y = base_y + half_span - 1
-    ridge_cap_y = base_y + half_span
+    ridge_beam_y = layout.roof_base_y + half_span - 1
+    ridge_cap_y = layout.roof_base_y + half_span
+    ridge_cap = "minecraft:snow[layers=4]" if layout.spec.snow_roof else mat.slab_bottom
     for z in range(roof_z_start, roof_z_end + 1):
-        blocks[(center_x, ridge_beam_y, z)] = SPRUCE_LOG_Z
-        blocks[(center_x, ridge_cap_y, z)] = SPRUCE_SLAB_BOTTOM
+        blocks[(center_x, ridge_beam_y, z)] = mat.log_z
+        blocks[(center_x, ridge_cap_y, z)] = ridge_cap
 
 
-def build_cabin_blocks(config: CabinConfig) -> BlockGrid:
-    """Assemble the complete cabin block grid from floor, walls, and roof helpers."""
+def add_flat_roof(
+    blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
+) -> None:
+    """Add a flat plank roof deck with a raised slab rim and optional snow layer."""
+    roof_z_start = layout.z_start - layout.roof_overhang
+    roof_z_end = layout.z_end + layout.roof_overhang
+    deck_y = layout.roof_base_y
+    rim_y = deck_y + 1
+
+    for x in range(layout.x_start, layout.x_end + 1):
+        for z in range(roof_z_start, roof_z_end + 1):
+            blocks[(x, deck_y, z)] = mat.planks
+            is_rim = x in (layout.x_start, layout.x_end) or z in (
+                roof_z_start,
+                roof_z_end,
+            )
+            if is_rim:
+                blocks[(x, rim_y, z)] = mat.slab_bottom
+            elif layout.spec.snow_roof:
+                blocks[(x, rim_y, z)] = "minecraft:snow[layers=1]"
+
+
+def add_chimney(
+    blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
+) -> None:
+    """Add a stone chimney in the back-left corner rising cleanly above the roof."""
+    chimney_x = layout.x_start + 1
+    chimney_z = layout.z_end - 1
+    shaft_top_y = layout.roof_peak_y
+
+    for y in range(1, shaft_top_y + 1):
+        blocks[(chimney_x, y, chimney_z)] = mat.foundation
+    blocks[(chimney_x, shaft_top_y + 1, chimney_z)] = mat.chimney_cap
+
+
+def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
+    """Assemble a complete cabin block grid and layout from a validated CabinSpec."""
+    layout = CabinLayout(spec=spec)
+    materials = CabinMaterials.from_spec(spec)
     blocks: BlockGrid = {}
-    add_floor(blocks, config)
-    add_walls(blocks, config)
-    add_pitched_gable_roof(
-        blocks,
-        x_start=config.x_start,
-        x_end=config.x_end,
-        z_start=config.z_start,
-        z_end=config.z_end,
-        base_y=config.wall_height + 1,
-        overhang=config.roof_overhang,
-    )
-    return blocks
+
+    add_floor(blocks, layout, materials)
+    add_walls(blocks, layout, materials)
+
+    if spec.roof_style == "flat_roof":
+        add_flat_roof(blocks, layout, materials)
+    else:
+        add_pitched_gable_roof(blocks, layout, materials)
+
+    if spec.has_chimney:
+        add_chimney(blocks, layout, materials)
+
+    return blocks, layout
+
+
+def build_cabin_from_dict(data: dict[str, Any]) -> tuple[BlockGrid, CabinLayout]:
+    """Validate a JSON-style dictionary and build the corresponding cabin blocks."""
+    spec = CabinSpec.from_dict(data)
+    return build_cabin_from_spec(spec)
 
 
 def encode_varints(values: list[int]) -> list[int]:
@@ -323,22 +413,53 @@ def save_schematic(
     nbt_file.save(output_path)
 
 
-def main() -> None:
-    repo_root = Path(__file__).resolve().parent.parent
-    output_path = repo_root / "schematics" / "v1_cabin.schem"
-
-    config = CabinConfig()
-    blocks = build_cabin_blocks(config)
+def generate_schematic_from_spec(spec: CabinSpec, output_path: Path) -> CabinLayout:
+    """Build and write a .schem file from a validated CabinSpec."""
+    blocks, layout = build_cabin_from_spec(spec)
     save_schematic(
         blocks,
-        width=config.total_width,
-        height=config.total_height,
-        length=config.total_length,
+        width=layout.total_width,
+        height=layout.total_height,
+        length=layout.total_length,
         output_path=output_path,
     )
+    return layout
+
+
+def generate_schematic_from_dict(
+    data: dict[str, Any], output_path: Path
+) -> CabinLayout:
+    """Validate a JSON dictionary and write a .schem file."""
+    spec = CabinSpec.from_dict(data)
+    return generate_schematic_from_spec(spec, output_path)
+
+
+def main() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    default_out = repo_root / "schematics" / "v1_cabin.schem"
+
+    parser = argparse.ArgumentParser(
+        description="Generate a Minecraft cabin schematic (.schem) from a JSON spec."
+    )
+    parser.add_argument(
+        "--spec",
+        type=Path,
+        default=None,
+        help="Path to a JSON spec file. Uses V1 cabin defaults when omitted.",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=default_out,
+        help=f"Output .schem file path (default: {default_out}).",
+    )
+    args = parser.parse_args()
+
+    spec = load_spec_file(args.spec) if args.spec else CabinSpec()
+    layout = generate_schematic_from_spec(spec, args.out)
     print(
-        f"Created schematic: {output_path} "
-        f"({config.total_width}x{config.total_height}x{config.total_length})"
+        f"Created schematic: {args.out} "
+        f"({layout.total_width}x{layout.total_height}x{layout.total_length})"
     )
 
 
