@@ -80,8 +80,6 @@ FOUNDATION_WALL_MAP = {
     "deepslate_bricks": "minecraft:deepslate_brick_wall",
 }
 
-<<<<<<< Updated upstream
-=======
 FOUNDATION_SLAB_MAP = {
     "cobblestone": "minecraft:cobblestone_slab[type=bottom]",
     "stone_bricks": "minecraft:stone_brick_slab[type=bottom]",
@@ -129,16 +127,13 @@ POTTED_FLOWERS = (
     "minecraft:potted_oxeye_daisy",
 )
 
-BlockGrid = dict[tuple[int, int, int], str]
-
->>>>>>> Stashed changes
-
 @dataclass(frozen=True)
 class CabinMaterials:
     """Resolved Minecraft block states derived from a CabinSpec."""
 
-<<<<<<< Updated upstream
     foundation_palette: tuple[str, ...]
+    foundation: str
+    foundation_slab: str
     wall_material: str
     chimney_cap: str
     planks: str
@@ -147,15 +142,8 @@ class CabinMaterials:
     beam_x: str
     beam_y: str
     beam_z: str
-=======
-    foundation: str
-    foundation_slab: str
-    chimney_cap: str
-    planks: str
     log_y: str
     log_z: str
-    fence: str
->>>>>>> Stashed changes
     slab_bottom: str
     slab_top: str
     roof_slab_bottom: str
@@ -191,8 +179,9 @@ class CabinMaterials:
         r = spec.roof_material
         beam_prefix = f"stripped_{t}_log" if spec.stripped_logs else f"{t}_log"
         return cls(
-<<<<<<< Updated upstream
             foundation_palette=STONE_TEXTURES[spec.foundation_block],
+            foundation=f"minecraft:{spec.foundation_block}",
+            foundation_slab=FOUNDATION_SLAB_MAP[spec.foundation_block],
             wall_material=spec.wall_material,
             chimney_cap=FOUNDATION_WALL_MAP[spec.foundation_block],
             planks=f"minecraft:{p}_planks",
@@ -201,15 +190,8 @@ class CabinMaterials:
             beam_x=f"minecraft:{beam_prefix}[axis=x]",
             beam_y=f"minecraft:{beam_prefix}[axis=y]",
             beam_z=f"minecraft:{beam_prefix}[axis=z]",
-=======
-            foundation=f"minecraft:{spec.foundation_block}",
-            foundation_slab=FOUNDATION_SLAB_MAP[spec.foundation_block],
-            chimney_cap=FOUNDATION_WALL_MAP[spec.foundation_block],
-            planks=f"minecraft:{p}_planks",
             log_y=f"minecraft:{t}_log[axis=y]",
             log_z=f"minecraft:{t}_log[axis=z]",
-            fence=f"minecraft:{t}_fence",
->>>>>>> Stashed changes
             slab_bottom=f"minecraft:{p}_slab[type=bottom]",
             slab_top=f"minecraft:{t}_slab[type=top]",
             roof_slab_bottom=f"minecraft:{r}_slab[type=bottom]",
@@ -415,13 +397,13 @@ def add_ground_pad(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) 
     )
     pad_palette = (mat.foundation, alt_stone, "minecraft:gravel")
 
-    for x in range(layout.total_width):
-        for z in range(layout.total_length):
+    for x in range(max(0, layout.x_start - 1), min(layout.total_width, layout.x_end + 2)):
+        for z in range(max(0, layout.z_start - 1), min(layout.total_length, layout.z_end + 2)):
             inside_base = (
                 layout.x_start <= x <= layout.x_end
                 and layout.z_start <= z <= layout.z_end
             )
-            if inside_base:
+            if inside_base or blocks.get((x, 0, z), AIR) != AIR:
                 continue
 
             # Clean walkway right in front of the entrance/counter
@@ -534,7 +516,6 @@ def _add_bay_dividers(
             blocks[(layout.x_end, y, dz)] = mat.beam_y
 
 
-<<<<<<< Updated upstream
 def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> None:
     """Build corner pillars, bay dividers, top/belt beams, and recessed walls."""
     x_dividers = compute_bay_dividers(layout.x_start, layout.x_end)
@@ -618,6 +599,7 @@ def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
         else ()
     )
 
+    is_cottage = layout.spec.building_style == "cottage"
     for y in range(1, wall_top + 1):
         is_ground_win_y = y == 2
         is_second_win_y = layout.spec.stories == 2 and y == second_win_y
@@ -649,8 +631,16 @@ def add_walls(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> No
                     blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
                 elif is_tower_mid_y and x in (rx0, rx1) and z == center_z:
                     blocks[(x, y, z)] = mat.glass_pane_ns if use_panes else AIR
+                elif is_cottage and y == 1:
+                    # Cottage style uses stone lower wainscoting under plank walls
+                    blocks[(x, y, z)] = mat.stone_block(x, y, z)
                 else:
                     blocks[(x, y, z)] = mat.wall_block(x, y, z)
+
+    if is_cottage and not layout.spec.has_ground_pad and not layout.spec.has_porch:
+        # Stone doorstep stoop in front of the cottage doorway
+        for x in (center_x - 1, center_x, center_x + 1):
+            blocks[(x, 0, layout.z_start - 1)] = mat.foundation_slab
 
     if layout.spec.window_style == "framed_panes":
         add_window_framing(blocks, layout, mat, base_y=1)
@@ -736,16 +726,9 @@ def add_balcony(blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials) -> 
     by = layout.balcony_y
     rx0, rx1 = layout.x_start + 1, layout.x_end - 1
     rz0, rz1 = layout.z_start + 1, layout.z_end - 1
-=======
-def add_enclosed_walls(
-    blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
-) -> None:
-    """Build enclosed walls for cabin and cottage styles."""
->>>>>>> Stashed changes
     center_x = (layout.x_start + layout.x_end) // 2
     center_z = (layout.z_start + layout.z_end) // 2
     use_panes = layout.spec.window_style in ("framed_panes", "simple_panes")
-    is_cottage = layout.spec.building_style == "cottage"
 
     # Upper interior wooden floor at balcony level
     if rx1 - rx0 >= 2 and rz1 - rz0 >= 2:
@@ -783,7 +766,6 @@ def add_enclosed_walls(
             ):
                 blocks[(x, by - 1, z)] = mat.slab_top
 
-<<<<<<< Updated upstream
     build_railing_ring(
         blocks,
         bx_start,
@@ -805,45 +787,6 @@ def add_enclosed_walls(
             if y <= layout.spec.wall_height:
                 blocks[(center_x, y, rz0)] = AIR
                 blocks[(center_x, y, layout.z_start)] = AIR
-=======
-                if is_corner:
-                    blocks[(x, y, z)] = mat.log_y
-                elif z == layout.z_start and x == center_x and y == 1:
-                    blocks[(x, y, z)] = mat.door_lower
-                elif z == layout.z_start and x == center_x and y == 2:
-                    blocks[(x, y, z)] = mat.door_upper
-                elif (
-                    z == layout.z_start
-                    and x in (center_x - 2, center_x + 2)
-                    and y == 2
-                ):
-                    blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
-                elif (
-                    z == layout.z_end
-                    and x in (center_x - 1, center_x, center_x + 1)
-                    and y == 2
-                ):
-                    blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
-                elif (
-                    x in (layout.x_start, layout.x_end)
-                    and z in (center_z - 1, center_z, center_z + 1)
-                    and y == 2
-                ):
-                    blocks[(x, y, z)] = mat.glass_pane_ns if use_panes else AIR
-                elif is_cottage and y == 1:
-                    # Cottage style uses a stone lower wall (wainscoting) under plank walls
-                    blocks[(x, y, z)] = mat.foundation
-                else:
-                    blocks[(x, y, z)] = mat.planks
-
-    if is_cottage and not layout.spec.has_ground_pad:
-        # Stone doorstep stoop in front of the cottage doorway
-        for x in (center_x - 1, center_x, center_x + 1):
-            blocks[(x, 0, layout.z_start - 1)] = mat.foundation_slab
-
-    if layout.spec.window_style == "framed_panes":
-        add_window_framing(blocks, layout, mat)
->>>>>>> Stashed changes
 
         if by + 2 <= layout.spec.wall_height:
             pane_ew = mat.glass_pane_ew if use_panes else AIR
@@ -958,7 +901,30 @@ def add_striped_awning_roof(
 def add_flat_roof(
     blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
 ) -> None:
-    """Add a flat plank roof deck with a raised slab rim and optional snow layer."""
+    """Add a flat plank roof deck (or striped awning canopy) with a raised slab rim."""
+    use_awning = (
+        layout.spec.building_style == "shop_stall"
+        and layout.spec.awning_colors != "none"
+    )
+    if use_awning:
+        wool_a, wool_b, _, _ = AWNING_COLOR_MAP[layout.spec.awning_colors]
+        roof_z_start = layout.z_start - layout.roof_overhang
+        roof_z_end = layout.z_end + layout.roof_overhang
+        deck_y = layout.roof_base_y
+        rim_y = deck_y + 1
+        for x in range(layout.x_start, layout.x_end + 1):
+            for z in range(roof_z_start, roof_z_end + 1):
+                blocks[(x, deck_y, z)] = wool_a if (x - layout.x_start) % 2 == 0 else wool_b
+                is_rim = x in (layout.x_start, layout.x_end) or z in (
+                    roof_z_start,
+                    roof_z_end,
+                )
+                if is_rim:
+                    blocks[(x, rim_y, z)] = mat.roof_slab_bottom
+                elif layout.spec.snow_roof:
+                    blocks[(x, rim_y, z)] = "minecraft:snow[layers=1]"
+        return
+
     build_flat_roof_deck(
         blocks,
         layout.x_start,
@@ -972,7 +938,6 @@ def add_flat_roof(
         snow_layer_block="minecraft:snow[layers=1]" if layout.spec.snow_roof else None,
     )
 
-<<<<<<< Updated upstream
 
 def add_exterior_details(
     blocks: BlockGrid, layout: CabinLayout, mat: CabinMaterials
@@ -1040,25 +1005,6 @@ def add_exterior_details(
                 foliage_block="minecraft:azalea_leaves[persistent=true]",
                 trapdoor_block=mat.trapdoor("south", open_vertical=True),
                 trapdoor_offset=(0, 1),
-=======
-    use_awning = (
-        layout.spec.building_style == "shop_stall"
-        and layout.spec.awning_colors != "none"
-    )
-    if use_awning:
-        wool_a, wool_b, _, _ = AWNING_COLOR_MAP[layout.spec.awning_colors]
-
-    for x in range(layout.x_start, layout.x_end + 1):
-        for z in range(roof_z_start, roof_z_end + 1):
-            if use_awning:
-                blocks[(x, deck_y, z)] = wool_a if (x - layout.x_start) % 2 == 0 else wool_b
-            else:
-                blocks[(x, deck_y, z)] = mat.planks
-
-            is_rim = x in (layout.x_start, layout.x_end) or z in (
-                roof_z_start,
-                roof_z_end,
->>>>>>> Stashed changes
             )
         east_offset = (1, 0) if (not layout.has_east_wing and layout.x_end + 2 < layout.total_width) else (0, 0)
         for dz in z_dividers:
@@ -1617,22 +1563,29 @@ def add_greenery(blocks: BlockGrid, layout: CabinLayout) -> None:
         )
         return
 
-    # Enclosed cabin/cottage: potted flower boxes on framed window sills
+    # Enclosed cabin/cottage: potted flower boxes on recessed framed window sills
     if layout.spec.window_style == "framed_panes":
+        rx0, rx1 = layout.x_start + 1, layout.x_end - 1
+        rz0, rz1 = layout.z_start + 1, layout.z_end - 1
         for idx, x in enumerate((center_x - 2, center_x + 2)):
-            blocks[(x, 2, layout.z_start - 1)] = POTTED_FLOWERS[idx % len(POTTED_FLOWERS)]
+            if blocks.get((x, 2, rz0 - 1), AIR) == AIR:
+                blocks[(x, 2, rz0 - 1)] = POTTED_FLOWERS[idx % len(POTTED_FLOWERS)]
         for idx, x in enumerate((center_x - 1, center_x + 1)):
-            blocks[(x, 2, layout.z_end + 1)] = POTTED_FLOWERS[
-                (idx + 1) % len(POTTED_FLOWERS)
-            ]
+            if blocks.get((x, 2, rz1 + 1), AIR) == AIR:
+                blocks[(x, 2, rz1 + 1)] = POTTED_FLOWERS[
+                    (idx + 1) % len(POTTED_FLOWERS)
+                ]
         for z in (center_z - 1, center_z + 1):
-            blocks[(layout.x_start - 1, 2, z)] = POTTED_FLOWERS[0]
-            blocks[(layout.x_end + 1, 2, z)] = POTTED_FLOWERS[2]
+            if blocks.get((rx0 - 1, 2, z), AIR) == AIR:
+                blocks[(rx0 - 1, 2, z)] = POTTED_FLOWERS[0]
+            if blocks.get((rx1 + 1, 2, z), AIR) == AIR:
+                blocks[(rx1 + 1, 2, z)] = POTTED_FLOWERS[2]
 
     # Corner leaf accents tucked outside the log corners (clear of windows and doors)
-    for x in (0, layout.total_width - 1):
+    for x in (max(0, layout.x_start - 1), min(layout.total_width - 1, layout.x_end + 1)):
         for z in (layout.z_start, layout.z_end):
-            blocks[(x, 1, z)] = "minecraft:flowering_azalea_leaves[persistent=true]"
+            if blocks.get((x, 1, z), AIR) == AIR:
+                blocks[(x, 1, z)] = "minecraft:flowering_azalea_leaves[persistent=true]"
 
 
 def add_lanterns(
@@ -1662,9 +1615,10 @@ def add_lanterns(
         return
 
     porch_z = layout.z_start - 1
-    if layout.spec.roof_style == "pitched_gable":
-        blocks[(center_x, layout.roof_base_y, porch_z)] = mat.fence
-    blocks[(center_x, layout.roof_base_y - 1, porch_z)] = mat.lantern_hanging
+    if not layout.spec.has_porch and not layout.spec.has_balcony:
+        if layout.spec.roof_style == "pitched_gable":
+            blocks[(center_x, layout.roof_base_y, porch_z)] = mat.fence
+        blocks[(center_x, layout.roof_base_y - 1, porch_z)] = mat.lantern_hanging
 
 
 def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
@@ -1683,7 +1637,7 @@ def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
     if spec.building_style == "shop_stall":
         add_shop_stall_walls(blocks, layout, materials)
     else:
-        add_enclosed_walls(blocks, layout, materials)
+        add_walls(blocks, layout, materials)
 
     if spec.stories == 2 and spec.wall_mode != "pillars":
         add_second_story(blocks, layout, materials)
@@ -1701,7 +1655,8 @@ def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
     else:
         add_pitched_gable_roof(blocks, layout, materials)
 
-    add_exterior_details(blocks, layout, materials)
+    if spec.building_style != "shop_stall":
+        add_exterior_details(blocks, layout, materials)
 
     if layout.has_east_wing:
         add_side_wing(blocks, layout, materials)
@@ -1715,9 +1670,9 @@ def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
     if spec.has_chimney or spec.has_forge:
         add_chimney(blocks, layout, materials)
 
-<<<<<<< Updated upstream
-    add_interior_furnishings(blocks, layout)
-=======
+    if spec.building_style != "shop_stall":
+        add_interior_furnishings(blocks, layout)
+
     if spec.has_props:
         add_props(blocks, layout, materials)
 
@@ -1726,7 +1681,6 @@ def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
 
     if spec.has_lanterns:
         add_lanterns(blocks, layout, materials)
->>>>>>> Stashed changes
 
     return blocks, layout
 
