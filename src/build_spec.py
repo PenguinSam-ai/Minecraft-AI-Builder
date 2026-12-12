@@ -551,3 +551,280 @@ def load_spec_file(path: Path) -> CabinSpec:
 
 
 BuildSpec = CabinSpec
+
+
+@dataclass(frozen=True)
+class MaterialPalette:
+    """Role-aware Minecraft block palette for compositional multi-part builds."""
+
+    theme: str
+    foundation: tuple[str, ...]
+    wall_primary: tuple[str, ...]
+    wall_accent: tuple[str, ...]
+    trim_and_framing: str
+    wall_post: str
+    roof_or_shell: tuple[str, ...]
+    roof_slab: str
+    roof_stair_wood: str
+    floor_or_deck: tuple[str, ...]
+    openings_and_glass: str
+    glass_pane_ew: str
+    glass_pane_ns: str
+    door_block: str
+    lighting_primary: str
+    lighting_hanging: str
+    accent_rod_or_finial: str
+    organic_or_ground: tuple[str, ...]
+    accent_color: str = "blue"
+
+
+MATERIAL_THEMES: dict[str, MaterialPalette] = {
+    "medieval_stone": MaterialPalette(
+        theme="medieval_stone",
+        foundation=("minecraft:stone_bricks", "minecraft:cracked_stone_bricks", "minecraft:cobblestone"),
+        wall_primary=("minecraft:stone_bricks", "minecraft:stone_bricks", "minecraft:smooth_stone", "minecraft:cracked_stone_bricks"),
+        wall_accent=("minecraft:chiseled_stone_bricks", "minecraft:polished_andesite"),
+        trim_and_framing="minecraft:polished_andesite",
+        wall_post="minecraft:stone_brick_wall",
+        roof_or_shell=("minecraft:deepslate_tiles", "minecraft:deepslate_bricks"),
+        roof_slab="minecraft:deepslate_tile_slab[type=bottom]",
+        roof_stair_wood="dark_oak",
+        floor_or_deck=("minecraft:smooth_stone", "minecraft:polished_andesite", "minecraft:stone_bricks"),
+        openings_and_glass="minecraft:iron_bars",
+        glass_pane_ew="minecraft:glass_pane[east=true,west=true]",
+        glass_pane_ns="minecraft:glass_pane[north=true,south=true]",
+        door_block="minecraft:dark_oak_door",
+        lighting_primary="minecraft:lantern[hanging=false]",
+        lighting_hanging="minecraft:lantern[hanging=true]",
+        accent_rod_or_finial="minecraft:lightning_rod",
+        organic_or_ground=("minecraft:grass_block", "minecraft:moss_block", "minecraft:gravel", "minecraft:cobblestone"),
+        accent_color="blue",
+    ),
+    "deepslate_slate": MaterialPalette(
+        theme="deepslate_slate",
+        foundation=("minecraft:deepslate_bricks", "minecraft:cobbled_deepslate", "minecraft:polished_deepslate"),
+        wall_primary=("minecraft:deepslate_bricks", "minecraft:deepslate_bricks", "minecraft:cracked_deepslate_bricks", "minecraft:polished_deepslate"),
+        wall_accent=("minecraft:chiseled_deepslate", "minecraft:oxidized_copper"),
+        trim_and_framing="minecraft:polished_deepslate",
+        wall_post="minecraft:deepslate_brick_wall",
+        roof_or_shell=("minecraft:oxidized_copper", "minecraft:weathered_copper", "minecraft:dark_prismarine"),
+        roof_slab="minecraft:oxidized_cut_copper_slab[type=bottom]",
+        roof_stair_wood="dark_oak",
+        floor_or_deck=("minecraft:polished_deepslate", "minecraft:deepslate_tiles", "minecraft:dark_oak_planks"),
+        openings_and_glass="minecraft:tinted_glass",
+        glass_pane_ew="minecraft:gray_stained_glass_pane[east=true,west=true]",
+        glass_pane_ns="minecraft:gray_stained_glass_pane[north=true,south=true]",
+        door_block="minecraft:dark_oak_door",
+        lighting_primary="minecraft:soul_lantern[hanging=false]",
+        lighting_hanging="minecraft:soul_lantern[hanging=true]",
+        accent_rod_or_finial="minecraft:lightning_rod",
+        organic_or_ground=("minecraft:cobbled_deepslate", "minecraft:moss_block", "minecraft:andesite", "minecraft:gravel"),
+        accent_color="blue",
+    ),
+    "copper_atelier": MaterialPalette(
+        theme="copper_atelier",
+        foundation=("minecraft:stone_bricks", "minecraft:mud_bricks", "minecraft:cracked_stone_bricks"),
+        wall_primary=("minecraft:white_terracotta", "minecraft:white_terracotta", "minecraft:smooth_sandstone", "minecraft:bricks"),
+        wall_accent=("minecraft:bricks", "minecraft:terracotta", "minecraft:chiseled_stone_bricks"),
+        trim_and_framing="minecraft:stripped_dark_oak_log[axis=y]",
+        wall_post="minecraft:brick_wall",
+        roof_or_shell=("minecraft:copper_block", "minecraft:exposed_copper", "minecraft:weathered_copper"),
+        roof_slab="minecraft:cut_copper_slab[type=bottom]",
+        roof_stair_wood="dark_oak",
+        floor_or_deck=("minecraft:spruce_planks", "minecraft:mud_bricks", "minecraft:packed_mud"),
+        openings_and_glass="minecraft:orange_stained_glass",
+        glass_pane_ew="minecraft:glass_pane[east=true,west=true]",
+        glass_pane_ns="minecraft:glass_pane[north=true,south=true]",
+        door_block="minecraft:spruce_door",
+        lighting_primary="minecraft:lantern[hanging=false]",
+        lighting_hanging="minecraft:lantern[hanging=true]",
+        accent_rod_or_finial="minecraft:lightning_rod",
+        organic_or_ground=("minecraft:grass_block", "minecraft:moss_block", "minecraft:coarse_dirt", "minecraft:gravel"),
+        accent_color="orange",
+    ),
+    "sandstone_terracotta": MaterialPalette(
+        theme="sandstone_terracotta",
+        foundation=("minecraft:sandstone", "minecraft:cut_sandstone", "minecraft:terracotta"),
+        wall_primary=("minecraft:smooth_sandstone", "minecraft:smooth_sandstone", "minecraft:sandstone", "minecraft:terracotta"),
+        wall_accent=("minecraft:orange_terracotta", "minecraft:red_terracotta", "minecraft:chiseled_sandstone"),
+        trim_and_framing="minecraft:cut_sandstone",
+        wall_post="minecraft:sandstone_wall",
+        roof_or_shell=("minecraft:terracotta", "minecraft:red_terracotta", "minecraft:orange_terracotta"),
+        roof_slab="minecraft:cut_sandstone_slab[type=bottom]",
+        roof_stair_wood="acacia",
+        floor_or_deck=("minecraft:smooth_sandstone", "minecraft:mud_bricks", "minecraft:terracotta"),
+        openings_and_glass="minecraft:yellow_stained_glass",
+        glass_pane_ew="minecraft:orange_stained_glass_pane[east=true,west=true]",
+        glass_pane_ns="minecraft:orange_stained_glass_pane[north=true,south=true]",
+        door_block="minecraft:acacia_door",
+        lighting_primary="minecraft:lantern[hanging=false]",
+        lighting_hanging="minecraft:lantern[hanging=true]",
+        accent_rod_or_finial="minecraft:lightning_rod",
+        organic_or_ground=("minecraft:sand", "minecraft:smooth_sandstone", "minecraft:terracotta", "minecraft:moss_block"),
+        accent_color="orange",
+    ),
+    "overgrown_ruin": MaterialPalette(
+        theme="overgrown_ruin",
+        foundation=("minecraft:stone_bricks", "minecraft:mossy_stone_bricks", "minecraft:cracked_stone_bricks"),
+        wall_primary=("minecraft:stone_bricks", "minecraft:mossy_stone_bricks", "minecraft:cracked_stone_bricks", "minecraft:smooth_stone"),
+        wall_accent=("minecraft:chiseled_stone_bricks", "minecraft:quartz_pillar"),
+        trim_and_framing="minecraft:quartz_pillar",
+        wall_post="minecraft:mossy_stone_brick_wall",
+        roof_or_shell=("minecraft:oxidized_copper", "minecraft:dark_prismarine", "minecraft:mossy_stone_bricks"),
+        roof_slab="minecraft:oxidized_cut_copper_slab[type=bottom]",
+        roof_stair_wood="birch",
+        floor_or_deck=("minecraft:smooth_stone", "minecraft:mossy_stone_bricks", "minecraft:cracked_stone_bricks"),
+        openings_and_glass="minecraft:light_blue_stained_glass",
+        glass_pane_ew="minecraft:light_blue_stained_glass_pane[east=true,west=true]",
+        glass_pane_ns="minecraft:light_blue_stained_glass_pane[north=true,south=true]",
+        door_block="minecraft:birch_door",
+        lighting_primary="minecraft:lantern[hanging=false]",
+        lighting_hanging="minecraft:lantern[hanging=true]",
+        accent_rod_or_finial="minecraft:lightning_rod",
+        organic_or_ground=("minecraft:grass_block", "minecraft:moss_block", "minecraft:mossy_stone_bricks", "minecraft:gravel"),
+        accent_color="green",
+    ),
+    "prismarine_sea": MaterialPalette(
+        theme="prismarine_sea",
+        foundation=("minecraft:prismarine_bricks", "minecraft:dark_prismarine", "minecraft:prismarine"),
+        wall_primary=("minecraft:prismarine", "minecraft:prismarine_bricks", "minecraft:smooth_quartz"),
+        wall_accent=("minecraft:dark_prismarine", "minecraft:sea_lantern"),
+        trim_and_framing="minecraft:dark_prismarine",
+        wall_post="minecraft:prismarine_wall",
+        roof_or_shell=("minecraft:dark_prismarine", "minecraft:oxidized_copper", "minecraft:prismarine_bricks"),
+        roof_slab="minecraft:dark_prismarine_slab[type=bottom]",
+        roof_stair_wood="warped",
+        floor_or_deck=("minecraft:smooth_quartz", "minecraft:prismarine_bricks"),
+        openings_and_glass="minecraft:light_blue_stained_glass",
+        glass_pane_ew="minecraft:light_blue_stained_glass_pane[east=true,west=true]",
+        glass_pane_ns="minecraft:light_blue_stained_glass_pane[north=true,south=true]",
+        door_block="minecraft:warped_door",
+        lighting_primary="minecraft:sea_lantern",
+        lighting_hanging="minecraft:soul_lantern[hanging=true]",
+        accent_rod_or_finial="minecraft:end_rod",
+        organic_or_ground=("minecraft:sand", "minecraft:prismarine", "minecraft:moss_block"),
+        accent_color="blue",
+    ),
+    "turtle_shell": MaterialPalette(
+        theme="turtle_shell",
+        foundation=("minecraft:smooth_sandstone", "minecraft:sandstone"),
+        wall_primary=("minecraft:green_terracotta", "minecraft:green_terracotta", "minecraft:lime_terracotta", "minecraft:dark_prismarine"),
+        wall_accent=("minecraft:moss_block", "minecraft:lime_concrete"),
+        trim_and_framing="minecraft:smooth_sandstone",
+        wall_post="minecraft:sandstone_wall",
+        roof_or_shell=("minecraft:green_terracotta", "minecraft:dark_prismarine", "minecraft:lime_terracotta", "minecraft:moss_block"),
+        roof_slab="minecraft:smooth_sandstone_slab[type=bottom]",
+        roof_stair_wood="bamboo",
+        floor_or_deck=("minecraft:bamboo_planks", "minecraft:oak_planks"),
+        openings_and_glass="minecraft:lime_stained_glass",
+        glass_pane_ew="minecraft:lime_stained_glass_pane[east=true,west=true]",
+        glass_pane_ns="minecraft:lime_stained_glass_pane[north=true,south=true]",
+        door_block="minecraft:bamboo_door",
+        lighting_primary="minecraft:sea_lantern",
+        lighting_hanging="minecraft:lantern[hanging=true]",
+        accent_rod_or_finial="minecraft:sea_lantern",
+        organic_or_ground=("minecraft:sand", "minecraft:moss_block", "minecraft:grass_block"),
+        accent_color="green",
+    ),
+    "cherry_quartz": MaterialPalette(
+        theme="cherry_quartz",
+        foundation=("minecraft:quartz_block", "minecraft:smooth_quartz", "minecraft:polished_andesite"),
+        wall_primary=("minecraft:smooth_quartz", "minecraft:quartz_block", "minecraft:cherry_planks"),
+        wall_accent=("minecraft:quartz_pillar", "minecraft:cherry_log[axis=y]", "minecraft:pink_terracotta"),
+        trim_and_framing="minecraft:cherry_log[axis=y]",
+        wall_post="minecraft:cherry_fence",
+        roof_or_shell=("minecraft:cherry_planks", "minecraft:crimson_planks", "minecraft:pink_terracotta"),
+        roof_slab="minecraft:cherry_slab[type=bottom]",
+        roof_stair_wood="cherry",
+        floor_or_deck=("minecraft:smooth_quartz", "minecraft:cherry_planks"),
+        openings_and_glass="minecraft:pink_stained_glass",
+        glass_pane_ew="minecraft:pink_stained_glass_pane[east=true,west=true]",
+        glass_pane_ns="minecraft:pink_stained_glass_pane[north=true,south=true]",
+        door_block="minecraft:cherry_door",
+        lighting_primary="minecraft:lantern[hanging=false]",
+        lighting_hanging="minecraft:lantern[hanging=true]",
+        accent_rod_or_finial="minecraft:end_rod",
+        organic_or_ground=("minecraft:grass_block", "minecraft:moss_block", "minecraft:pink_petals"),
+        accent_color="red",
+    ),
+    "nether_warped": MaterialPalette(
+        theme="nether_warped",
+        foundation=("minecraft:polished_blackstone_bricks", "minecraft:cracked_polished_blackstone_bricks", "minecraft:deepslate_bricks"),
+        wall_primary=("minecraft:polished_blackstone_bricks", "minecraft:deepslate_bricks", "minecraft:warped_planks"),
+        wall_accent=("minecraft:chiseled_polished_blackstone", "minecraft:crimson_planks"),
+        trim_and_framing="minecraft:warped_stem[axis=y]",
+        wall_post="minecraft:polished_blackstone_brick_wall",
+        roof_or_shell=("minecraft:warped_planks", "minecraft:dark_prismarine", "minecraft:crimson_planks"),
+        roof_slab="minecraft:warped_slab[type=bottom]",
+        roof_stair_wood="warped",
+        floor_or_deck=("minecraft:polished_blackstone_bricks", "minecraft:warped_planks"),
+        openings_and_glass="minecraft:purple_stained_glass",
+        glass_pane_ew="minecraft:purple_stained_glass_pane[east=true,west=true]",
+        glass_pane_ns="minecraft:purple_stained_glass_pane[north=true,south=true]",
+        door_block="minecraft:warped_door",
+        lighting_primary="minecraft:shroomlight",
+        lighting_hanging="minecraft:soul_lantern[hanging=true]",
+        accent_rod_or_finial="minecraft:lightning_rod",
+        organic_or_ground=("minecraft:cobbled_deepslate", "minecraft:basalt", "minecraft:moss_block"),
+        accent_color="blue",
+    ),
+}
+
+VALID_PALETTE_THEMES = tuple(MATERIAL_THEMES.keys())
+
+
+def resolve_material_palette(
+    prompt: str, *, default_theme: str = "medieval_stone"
+) -> MaterialPalette:
+    """Select a role-aware MaterialPalette from prompt material/aesthetic cues."""
+    text = prompt.lower()
+
+    if any(kw in text for kw in ("turtle", "tortoise")):
+        theme = "turtle_shell"
+    elif any(kw in text for kw in ("prismarine", "ocean", "atlantis", "sea", "aquatic", "coral")):
+        theme = "prismarine_sea"
+    elif any(kw in text for kw in ("cherry", "sakura", "japanese", "zen", "torii", "quartz", "marble")):
+        theme = "cherry_quartz"
+    elif any(kw in text for kw in ("nether", "warped", "crimson", "blackstone", "obsidian", "dark fantasy")):
+        theme = "nether_warped"
+    elif any(kw in text for kw in ("sandstone", "desert", "adobe", "terracotta", "mediterranean", "mesa")):
+        theme = "sandstone_terracotta"
+    elif any(kw in text for kw in ("deepslate", "slate", "gothic", "obsidian", "cliff", "watchtower", "observatory")):
+        theme = "deepslate_slate"
+    elif any(kw in text for kw in ("ruin", "ruined", "courtyard", "overgrown", "ancient", "sanctuary", "fountain", "temple")):
+        theme = "overgrown_ruin"
+    elif any(kw in text for kw in ("copper", "windmill", "atelier", "steampunk", "clock", "red brick")):
+        theme = "copper_atelier"
+    else:
+        theme = default_theme
+
+    palette = MATERIAL_THEMES[theme]
+
+    # Respect explicit material keywords if the user asked for a specific accent
+    if "oxidized" in text or "copper" in text:
+        palette = MaterialPalette(
+            **{
+                **palette.__dict__,
+                "roof_or_shell": ("minecraft:oxidized_copper", "minecraft:weathered_copper", "minecraft:copper_block"),
+                "roof_slab": "minecraft:oxidized_cut_copper_slab[type=bottom]",
+            }
+        )
+    elif "terracotta" in text and theme not in ("sandstone_terracotta", "turtle_shell"):
+        palette = MaterialPalette(
+            **{
+                **palette.__dict__,
+                "wall_accent": ("minecraft:terracotta", "minecraft:orange_terracotta"),
+                "roof_or_shell": ("minecraft:red_terracotta", "minecraft:terracotta"),
+            }
+        )
+    elif "deepslate" in text and theme != "deepslate_slate":
+        palette = MaterialPalette(
+            **{
+                **palette.__dict__,
+                "foundation": ("minecraft:deepslate_bricks", "minecraft:cobbled_deepslate", "minecraft:polished_deepslate"),
+                "wall_post": "minecraft:deepslate_brick_wall",
+            }
+        )
+
+    return palette
+

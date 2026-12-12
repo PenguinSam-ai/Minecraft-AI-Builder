@@ -1378,5 +1378,217 @@ def build_voxel_chicken(
     return body_interior, (ladder_x, ladder_z)
 
 
+def build_diagonal_strut(
+    blocks: BlockGrid,
+    start: tuple[int, int, int],
+    end: tuple[int, int, int],
+    block: str,
+) -> None:
+    """Connect two 3D points with a solid, face-connected stepped diagonal support strut."""
+    x0, y0, z0 = start
+    x1, y1, z1 = end
+    steps = max(abs(x1 - x0), abs(y1 - y0), abs(z1 - z0), 1)
+    prev_x, prev_y, prev_z = x0, y0, z0
+    blocks[(x0, y0, z0)] = block
+    for i in range(1, steps + 1):
+        t = i / steps
+        x = round(x0 + (x1 - x0) * t)
+        y = round(y0 + (y1 - y0) * t)
+        z = round(z0 + (z1 - z0) * t)
+        if x != prev_x and y != prev_y:
+            blocks[(x, prev_y, z)] = block
+        blocks[(x, y, z)] = block
+        prev_x, prev_y, prev_z = x, y, z
+
+
+def build_arch_span(
+    blocks: BlockGrid,
+    *,
+    x0: int,
+    x1: int,
+    z0: int,
+    z1: int,
+    crown_y: int,
+    arch_palette: tuple[str, ...],
+    deck_palette: tuple[str, ...],
+    trim_block: str,
+    parapet_wall: str,
+    lantern_hanging: str,
+    lantern_standing: str,
+    ground_palette: tuple[str, ...],
+) -> None:
+    """Build a masonry arch bridge with water channel, abutments, curved arch, and lamps."""
+    span = max(8, x1 - x0)
+    center_x = (x0 + x1) // 2
+    half = span / 2.0
+    pier_left = x0 + 3
+    pier_right = x1 - 3
+
+    # Water channel under the span & stone/mossy banks on both ends
+    for x in range(x0, x1 + 1):
+        for z in range(z0, z1 + 1):
+            if pier_left < x < pier_right:
+                blocks[(x, 0, z)] = "minecraft:water"
+            else:
+                blocks[(x, 0, z)] = pick_textured_block(x, 0, z, ground_palette)
+
+    # Abutment piers + curved masonry arch + ramped bridge deck + parapet railings
+    deck_z0, deck_z1 = z0 + 1, z1 - 1
+    for x in range(x0, x1 + 1):
+        norm = abs(x - center_x) / max(1.0, half - 2.0)
+        if x <= pier_left or x >= pier_right:
+            deck_y = max(1, crown_y - 2)
+        else:
+            curve = max(0.0, 1.0 - (norm**2))
+            deck_y = max(2, round((crown_y - 2) + 2.0 * curve))
+
+        # Solid stone abutments at both ends, open arch curve across the water channel
+        for z in range(deck_z0, deck_z1 + 1):
+            is_curb = z in (deck_z0, deck_z1)
+            if x <= pier_left or x >= pier_right:
+                for y in range(0, deck_y):
+                    blocks[(x, y, z)] = pick_textured_block(x, y, z, arch_palette)
+            elif is_curb:
+                arch_under = max(1, deck_y - 1)
+                blocks[(x, arch_under, z)] = pick_textured_block(x, arch_under, z, arch_palette)
+                if x in (pier_left + 1, pier_right - 1):
+                    for y in range(1, arch_under):
+                        blocks[(x, y, z)] = pick_textured_block(x, y, z, arch_palette)
+            else:
+                blocks[(x, max(1, deck_y - 1), z)] = pick_textured_block(x, deck_y - 1, z, arch_palette)
+
+            blocks[(x, deck_y, z)] = (
+                trim_block if is_curb else pick_textured_block(x, deck_y, z, deck_palette)
+            )
+
+        # Side parapet walls, stone pillars, and hanging bridge lamps
+        for z in (deck_z0, deck_z1):
+            is_post = x in (x0 + 1, pier_left, center_x, pier_right, x1 - 1)
+            blocks[(x, deck_y + 1, z)] = trim_block if is_post else parapet_wall
+            if x in (pier_left, pier_right):
+                blocks[(x, deck_y + 2, z)] = parapet_wall
+                blocks[(x, deck_y + 3, z)] = trim_block
+                inward_z = z + 1 if z == deck_z0 else z - 1
+                blocks[(x, deck_y + 3, inward_z)] = parapet_wall
+                blocks[(x, deck_y + 2, inward_z)] = lantern_hanging
+            elif x == center_x:
+                blocks[(x, deck_y + 2, z)] = lantern_standing
+
+
+def build_angled_sail_vanes(
+    blocks: BlockGrid,
+    *,
+    center: tuple[int, int, int],
+    arm_length: int,
+    arm_block: str,
+    sail_block: str,
+    lattice_block: str,
+    hub_block: str,
+) -> None:
+    """Build 4 windmill sail arms with angled wool & trapdoor lattice panels."""
+    cx, cy, cz = center
+    blocks[(cx, cy, cz)] = hub_block
+    for d in range(1, arm_length + 1):
+        blocks[(cx + d, cy, cz)] = arm_block
+        blocks[(cx - d, cy, cz)] = arm_block
+        blocks[(cx, cy + d, cz)] = arm_block
+        blocks[(cx, cy - d, cz)] = arm_block
+        if d >= 2:
+            # 2-block-wide angled sail cloth + lattice trim on each quadrant arm
+            blocks[(cx + d, cy + 1, cz)] = sail_block
+            blocks[(cx + d, cy + 2, cz)] = lattice_block if d % 2 == 0 else sail_block
+            blocks[(cx - d, cy - 1, cz)] = sail_block
+            blocks[(cx - d, cy - 2, cz)] = lattice_block if d % 2 == 0 else sail_block
+            blocks[(cx - 1, cy + d, cz)] = sail_block
+            blocks[(cx - 2, cy + d, cz)] = lattice_block if d % 2 == 0 else sail_block
+            blocks[(cx + 1, cy - d, cz)] = sail_block
+            blocks[(cx + 2, cy - d, cz)] = lattice_block if d % 2 == 0 else sail_block
+
+
+def build_corbeled_parapet(
+    blocks: BlockGrid,
+    *,
+    center_x: int,
+    center_z: int,
+    base_y: int,
+    radius: int,
+    deck_palette: tuple[str, ...],
+    wall_palette: tuple[str, ...],
+    corbel_block: str,
+    merlon_wall: str,
+    lantern_block: str,
+) -> set[tuple[int, int]]:
+    """Build an overhanging corbeled battlement parapet ring; returns the interior deck mask."""
+    outer_r = radius + 1
+    outer_mask = footprint_mask(
+        center_x - outer_r, center_x + outer_r, center_z - outer_r, center_z + outer_r, "circle"
+    )
+    outer_perim = mask_perimeter(outer_mask)
+    inner_mask = footprint_mask(
+        center_x - radius, center_x + radius, center_z - radius, center_z + radius, "circle"
+    )
+
+    # Corbel brackets under the overhanging parapet ring
+    for x, z in outer_perim:
+        if (x, z) not in inner_mask:
+            blocks[(x, base_y - 1, z)] = corbel_block
+
+    # Solid battlement walkway deck
+    for x, z in outer_mask:
+        blocks[(x, base_y, z)] = (
+            pick_textured_block(x, base_y, z, wall_palette)
+            if (x, z) in outer_perim
+            else pick_textured_block(x, base_y, z, deck_palette)
+        )
+
+    # Crenellated merlons & corner watch lanterns
+    for x, z in sorted(outer_perim):
+        is_cardinal_lantern = (
+            abs(x - center_x) == outer_r and z == center_z
+        ) or (abs(z - center_z) == outer_r and x == center_x)
+        if is_cardinal_lantern:
+            blocks[(x, base_y + 1, z)] = pick_textured_block(x, base_y + 1, z, wall_palette)
+            blocks[(x, base_y + 2, z)] = lantern_block
+        elif (x + z) % 2 == 0:
+            blocks[(x, base_y + 1, z)] = pick_textured_block(x, base_y + 1, z, wall_palette)
+        else:
+            blocks[(x, base_y + 1, z)] = merlon_wall
+
+    return outer_mask - outer_perim
+
+
+def build_water_fountain(
+    blocks: BlockGrid,
+    *,
+    center_x: int,
+    center_z: int,
+    base_y: int = 0,
+    basin_radius: int = 2,
+    stone_palette: tuple[str, ...],
+    accent_block: str,
+) -> None:
+    """Build a decorative stone courtyard fountain with water basin and central spout."""
+    basin = footprint_mask(
+        center_x - basin_radius,
+        center_x + basin_radius,
+        center_z - basin_radius,
+        center_z + basin_radius,
+        "circle",
+    )
+    rim = mask_perimeter(basin)
+    for x, z in basin:
+        blocks[(x, base_y, z)] = pick_textured_block(x, base_y, z, stone_palette)
+        if (x, z) in rim:
+            blocks[(x, base_y + 1, z)] = pick_textured_block(x, base_y + 1, z, stone_palette)
+        else:
+            blocks[(x, base_y + 1, z)] = "minecraft:water"
+
+    # Central tiered stone spout
+    blocks[(center_x, base_y + 1, center_z)] = accent_block
+    blocks[(center_x, base_y + 2, center_z)] = accent_block
+    blocks[(center_x, base_y + 3, center_z)] = "minecraft:water"
+
+
+
 
 

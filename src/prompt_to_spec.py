@@ -41,7 +41,13 @@ try:
         VALID_WOODS,
         contrasting_roof_wood,
     )
-    from v1_cabin import CabinLayout, generate_schematic_from_spec
+    from compositional import (
+        COMPOSITIONAL_SYSTEM_PROMPT,
+        build_from_compositional_plan,
+        format_compositional_build_plan,
+        plan_compositional_offline,
+    )
+    from v1_cabin import CabinLayout, generate_schematic_from_spec, save_schematic
 except ImportError:
     from src.build_spec import (
         CABIN_JSON_SCHEMA,
@@ -73,7 +79,13 @@ except ImportError:
         VALID_WOODS,
         contrasting_roof_wood,
     )
-    from src.v1_cabin import CabinLayout, generate_schematic_from_spec
+    from src.compositional import (
+        COMPOSITIONAL_SYSTEM_PROMPT,
+        build_from_compositional_plan,
+        format_compositional_build_plan,
+        plan_compositional_offline,
+    )
+    from src.v1_cabin import CabinLayout, generate_schematic_from_spec, save_schematic
 DEFAULT_LLM_MODEL = "gpt-4o-mini"
 DEFAULT_LLM_BASE_URL = "https://api.openai.com/v1"
 
@@ -377,8 +389,9 @@ def call_llm(
     api_key: str,
     model: str | None = None,
     base_url: str | None = None,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> str:
-    """Send prompt + SYSTEM_PROMPT to an OpenAI-compatible chat completions API."""
+    """Send prompt + system_prompt to an OpenAI-compatible chat completions API."""
     resolved_model = (model or os.getenv("OPENAI_MODEL") or DEFAULT_LLM_MODEL).strip()
     resolved_base = (base_url or os.getenv("OPENAI_BASE_URL") or DEFAULT_LLM_BASE_URL).rstrip("/")
     endpoint = (
@@ -392,7 +405,7 @@ def call_llm(
         "temperature": 0,
         "response_format": {"type": "json_object"},
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt},
         ],
     }
@@ -1093,6 +1106,167 @@ def format_build_plan(
     return "\n".join(lines)
 
 
+_COMPOSITIONAL_PRIORITY_KEYWORDS = (
+    "bridge",
+    "viaduct",
+    "aqueduct",
+    "windmill",
+    "turtle",
+    "tortoise",
+    "courtyard",
+    "colonnade",
+    "ruin",
+    "ruined",
+    "fountain",
+    "temple",
+    "shrine",
+    "pavilion",
+    "observatory",
+    "pagoda",
+    "gazebo",
+    "greenhouse",
+    "watchtower",
+    "guard tower",
+    "wizard tower",
+    "bell tower",
+    "clock tower",
+    "cliff",
+    "cantilever",
+    "lookout",
+    "fortress",
+    "bastion",
+    "citadel",
+    "archway",
+    "monument",
+    "statue",
+    "portal",
+)
+
+_LEGACY_ARCHETYPE_KEYWORDS = (
+    "chicken",
+    "treehouse",
+    "tree house",
+    "tree-house",
+    "tree base",
+    "tree_base",
+    "tree-trunk",
+    "tree trunk",
+    "trunk of a tree",
+    "inside a tree",
+    "shaped like a tree",
+    "cabin",
+    "lodge",
+    "cottage",
+    "house",
+    "hut",
+    "shack",
+    "chalet",
+    "home",
+    "bungalow",
+    "tavern",
+    "inn",
+    "stall",
+    "market",
+    "kiosk",
+    "booth",
+    "florist",
+    "bakery",
+    "cafe",
+    "manor",
+    "mansion",
+    "villa",
+    "estate",
+    "farmhouse",
+    "barn",
+    "stable",
+    "blacksmith",
+    "forge",
+    "smithy",
+    "lighthouse",
+    "granary",
+    "workshop",
+)
+
+
+def is_compositional_prompt(prompt: str) -> bool:
+    """Return True when a prompt should route to the multi-part compositional builder."""
+    lower = prompt.lower()
+
+    # Keep explicit legacy archetypes on CabinSpec unless overridden by a strong compositional type
+    has_legacy_cabin = any(word in lower for word in ("cabin", "lodge", "cottage", "treehouse", "tree house", "chicken", "lighthouse", "blacksmith"))
+    if any(keyword in lower for keyword in _COMPOSITIONAL_PRIORITY_KEYWORDS):
+        if not (has_legacy_cabin and any(w in lower for w in ("lighthouse", "treehouse", "chicken", "cabin", "lodge"))):
+            return True
+
+    if "sanctuary" in lower and not has_legacy_cabin:
+        return True
+
+    if any(keyword in lower for keyword in _LEGACY_ARCHETYPE_KEYWORDS):
+        return False
+
+    # Any unfamiliar non-house prompt uses compositional planning instead of cabin fallback
+    return True
+
+
+def _parse_json_object(raw_text: str) -> dict[str, Any]:
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if len(lines) >= 3:
+            cleaned = "\n".join(lines[1:-1]).strip()
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start == -1 or end <= start:
+            raise
+        data = json.loads(cleaned[start : end + 1])
+    if not isinstance(data, dict):
+        raise ValueError("Expected JSON object.")
+    return data
+
+
+def prompt_to_compositional_plan(
+    prompt: str,
+    api_key: str | None = None,
+    model: str | None = None,
+    offline: bool = False,
+) -> dict[str, Any]:
+    """Convert a non-cabin or novel prompt into a compositional multi-part layout plan."""
+    resolved_key = (
+        ""
+        if offline
+        else (api_key if api_key is not None else os.getenv("OPENAI_API_KEY", "")).strip()
+    )
+    if resolved_key:
+        try:
+            raw_text = call_llm(
+                prompt,
+                api_key=resolved_key,
+                model=model,
+                system_prompt=COMPOSITIONAL_SYSTEM_PROMPT,
+            )
+            plan = _parse_json_object(raw_text)
+            if isinstance(plan.get("parts"), list) and plan["parts"]:
+                return plan
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            json.JSONDecodeError,
+            KeyError,
+            IndexError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            print(
+                f"Warning: Live LLM compositional request failed ({exc}); using offline planner.",
+                file=sys.stderr,
+            )
+
+    return plan_compositional_offline(prompt)
+
+
 def prompt_to_spec(
     prompt: str,
     api_key: str | None = None,
@@ -1167,7 +1341,28 @@ def main() -> None:
         action="store_true",
         help="Force offline keyword mode even if OPENAI_API_KEY is set.",
     )
+    parser.add_argument(
+        "--compositional",
+        action="store_true",
+        help="Force routing through the multi-part compositional planner.",
+    )
     args = parser.parse_args()
+
+    if args.compositional or is_compositional_prompt(args.prompt):
+        plan = prompt_to_compositional_plan(
+            args.prompt, model=args.model, offline=args.offline
+        )
+        blocks, dims, report = build_from_compositional_plan(plan)
+        if args.json_only:
+            print(format_compositional_build_plan(plan, dims, report))
+        else:
+            width, height, length = dims
+            save_schematic(blocks, width, height, length, args.out)
+            print(format_compositional_build_plan(plan, dims, report, output_path=args.out))
+
+        print("\nGenerated Compositional Plan JSON:")
+        print(json.dumps(plan, indent=2))
+        return
 
     spec = prompt_to_spec(args.prompt, model=args.model, offline=args.offline)
 
