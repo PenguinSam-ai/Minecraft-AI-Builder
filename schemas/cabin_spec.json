@@ -1,12 +1,18 @@
 {
+  "building_style": "cabin",
   "width": 9,
   "length": 9,
   "wall_height": 3,
   "roof_style": "pitched_gable",
+  "awning_colors": "none",
   "primary_wood": "spruce",
   "trim_wood": "spruce",
   "foundation_block": "cobblestone",
   "window_style": "framed_panes",
   "has_chimney": false,
-  "snow_roof": false
+  "snow_roof": false,
+  "has_lanterns": false,
+  "has_props": false,
+  "has_greenery": false,
+  "has_ground_pad": false
 }

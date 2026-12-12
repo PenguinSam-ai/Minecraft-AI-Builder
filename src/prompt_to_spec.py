@@ -1,4 +1,8 @@
+<<<<<<< Updated upstream
 """Prompt-to-JSON module with live OpenAI LLM support and offline fallback."""
+=======
+"""Starter prompt-to-JSON module with Build Plan output and offline test mode."""
+>>>>>>> Stashed changes
 
 import argparse
 import json
@@ -23,7 +27,12 @@ try:
         MIN_STORIES,
         MIN_WALL_HEIGHT,
         CabinSpec,
+<<<<<<< Updated upstream
         VALID_ACCENT_COLORS,
+=======
+        VALID_AWNING_COLORS,
+        VALID_BUILDING_STYLES,
+>>>>>>> Stashed changes
         VALID_FOUNDATIONS,
         VALID_FRAME_STYLES,
         VALID_FURNISHING_STYLES,
@@ -51,7 +60,12 @@ except ImportError:
         MIN_STORIES,
         MIN_WALL_HEIGHT,
         CabinSpec,
+<<<<<<< Updated upstream
         VALID_ACCENT_COLORS,
+=======
+        VALID_AWNING_COLORS,
+        VALID_BUILDING_STYLES,
+>>>>>>> Stashed changes
         VALID_FOUNDATIONS,
         VALID_FRAME_STYLES,
         VALID_FURNISHING_STYLES,
@@ -66,9 +80,12 @@ except ImportError:
         contrasting_roof_wood,
     )
     from src.v1_cabin import CabinLayout, generate_schematic_from_spec
+<<<<<<< Updated upstream
 
 DEFAULT_LLM_MODEL = "gpt-4o-mini"
 DEFAULT_LLM_BASE_URL = "https://api.openai.com/v1"
+=======
+>>>>>>> Stashed changes
 
 SYSTEM_PROMPT = f"""You convert plain-English Minecraft building descriptions into a single JSON object.
 
@@ -86,9 +103,14 @@ Rules:
 11. Set "furnishing_style" ("cozy", "bedroom", "library", "workshop", "farmhouse", or "none" for open-air pillars/unfurnished builds) and "accent_color" ("red", "brown", "green", "blue", "orange", "white") to match the room's theme.
 
 Allowed values:
+<<<<<<< Updated upstream
 - shape: {", ".join(VALID_SHAPES)}
 - frame_style: {", ".join(VALID_FRAME_STYLES)}
+=======
+- building_style: {", ".join(VALID_BUILDING_STYLES)}
+>>>>>>> Stashed changes
 - roof_style: {", ".join(VALID_ROOF_STYLES)}
+- awning_colors: {", ".join(VALID_AWNING_COLORS)}
 - primary_wood: {", ".join(VALID_WOODS)}
 - trim_wood: {", ".join(VALID_WOODS)}
 - roof_material: {", ".join(VALID_WOODS)}
@@ -416,6 +438,7 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         )
     )
 
+<<<<<<< Updated upstream
     if is_ring:
         spec_data["shape"] = "ring"
     elif is_circle:
@@ -440,6 +463,16 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["width"] = (2 * radius) + 1
         spec_data["length"] = (2 * radius) + 1
     elif "small" in text:
+=======
+    # Building style keywords
+    if any(word in text for word in ("shop stall", "market stall", "flower stall", "garden stall", "stall", "shop", "market")):
+        spec_data["building_style"] = "shop_stall"
+    elif "cottage" in text:
+        spec_data["building_style"] = "cottage"
+
+    # Footprint size keywords
+    if "small" in text or "7x7" in text:
+>>>>>>> Stashed changes
         spec_data["width"] = 7
         spec_data["length"] = 7
     elif is_barn:
@@ -464,6 +497,7 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["width"] = 11
         spec_data["length"] = 9
 
+<<<<<<< Updated upstream
     # Vertical height and story count
     height_match = re.search(r"\b(\d+)\s*blocks?\s*tall\b|\bheight\s*(?:of\s*)?(\d+)\b", text)
     if height_match:
@@ -481,6 +515,9 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     elif spec_data["shape"] in ("circle", "ring"):
         spec_data["wall_height"] = 4
     elif "tall" in text or "high ceiling" in text or is_soulful_broad:
+=======
+    if re.search(r"\btall\b", text) or "high ceiling" in text:
+>>>>>>> Stashed changes
         spec_data["wall_height"] = 4
 
     # Check explicit "<wood> trim", "<wood> frame", and "<wood> roof" first, then strip them
@@ -504,7 +541,11 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
             text_for_primary = text_for_primary.replace(roof_phrase, "")
 
     # Primary wood choice (check "dark oak" before "oak")
+<<<<<<< Updated upstream
     has_explicit_wood = False
+=======
+    primary_matched = False
+>>>>>>> Stashed changes
     for label, wood_id in (
         ("dark oak", "dark_oak"),
         ("spruce", "spruce"),
@@ -513,6 +554,7 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     ):
         if label in text_for_primary:
             spec_data["primary_wood"] = wood_id
+<<<<<<< Updated upstream
             has_explicit_wood = True
             break
 
@@ -537,6 +579,21 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
             spec_data["primary_wood"] = "spruce"
         elif is_waterside:
             spec_data["primary_wood"] = "oak"
+=======
+            primary_matched = True
+            break
+
+    # Warm village wood defaults for non-winter styles when no wood is specified
+    if not primary_matched and spec_data["building_style"] in ("cottage", "shop_stall"):
+        spec_data["primary_wood"] = "oak"
+
+    if trim_wood:
+        spec_data["trim_wood"] = trim_wood
+    elif not primary_matched and spec_data["building_style"] in ("cottage", "shop_stall"):
+        spec_data["trim_wood"] = "spruce"
+    else:
+        spec_data["trim_wood"] = spec_data["primary_wood"]
+>>>>>>> Stashed changes
 
     if trim_wood is not None:
         spec_data["trim_wood"] = trim_wood
@@ -634,6 +691,10 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     elif "open-front" in text or "open front" in text:
         spec_data["wall_mode"] = "open_front"
 
+<<<<<<< Updated upstream
+=======
+    # Roof and striped awning options
+>>>>>>> Stashed changes
     if "flat roof" in text or "flat-roof" in text:
         spec_data["roof_style"] = "flat_roof"
     elif spec_data["shape"] in ("circle", "ring") or "dome" in text:
@@ -659,6 +720,24 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     ):
         spec_data["lighting"] = "warm"
 
+    is_flower_theme = any(
+        word in text for word in ("flower", "garden", "plant", "azalea", "greenery", "leaf", "leaves")
+    )
+    for color_word, awning_id in (
+        ("pink", "pink_white"),
+        ("red", "red_white"),
+        ("blue", "blue_white"),
+        ("yellow", "yellow_white"),
+        ("green", "green_white"),
+    ):
+        if re.search(rf"\b{color_word}\b", text):
+            spec_data["awning_colors"] = awning_id
+            break
+    else:
+        if any(word in text for word in ("striped", "stripe", "awning")) or spec_data["building_style"] == "shop_stall":
+            spec_data["awning_colors"] = "pink_white" if is_flower_theme else "red_white"
+
+    # Windows, chimney, snow, lighting, props, greenery, and ground pad
     if "open window" in text or "no glass" in text:
         spec_data["window_style"] = "open"
     elif "simple window" in text or "no shutter" in text:
@@ -687,6 +766,7 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     if "snow" in text or "snowy" in text or "winter" in text:
         spec_data["snow_roof"] = True
 
+<<<<<<< Updated upstream
     # Attached architectural wings & stepped upper crowns
     has_greenhouse_wing = any(
         kw in text for kw in ("greenhouse wing", "glass wing", "conservatory wing", "solarium wing")
@@ -747,6 +827,19 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["accent_color"] = "green"
     else:
         spec_data["accent_color"] = "red"
+=======
+    if any(word in text for word in ("lantern", "lighting", "warm", "porch light")):
+        spec_data["has_lanterns"] = True
+
+    if any(word in text for word in ("barrel", "crate", "chest", "prop", "decorated")) or spec_data["building_style"] == "shop_stall":
+        spec_data["has_props"] = True
+
+    if is_flower_theme:
+        spec_data["has_greenery"] = True
+
+    if any(word in text for word in ("ground pad", "stone pad", "path border", "ground border", "path", "blend")):
+        spec_data["has_ground_pad"] = True
+>>>>>>> Stashed changes
 
     return spec_data
 
@@ -858,18 +951,121 @@ def prompt_to_spec(
     return CabinSpec.from_dict(raw_dict)
 
 
+def format_build_plan(
+    spec: CabinSpec, layout: CabinLayout, output_path: Path | None = None
+) -> str:
+    """Create a short, readable Build Plan summary from the spec and layout."""
+    style_labels = {
+        "cabin": "Timber Cabin",
+        "cottage": "Countryside Cottage",
+        "shop_stall": "Village Market / Flower Stall",
+    }
+    awning_labels = {
+        "red_white": "red & white wool",
+        "pink_white": "pink & white wool",
+        "blue_white": "light blue & white wool",
+        "yellow_white": "yellow & white wool",
+        "green_white": "green & white wool",
+    }
+
+    palette_items = [
+        f"{spec.primary_wood} planks",
+        f"{spec.trim_wood} logs/fences/trim",
+        f"{spec.foundation_block} foundation",
+    ]
+    if spec.building_style == "shop_stall" and spec.awning_colors != "none":
+        palette_items.append(f"{awning_labels[spec.awning_colors]} awning")
+    if spec.building_style != "shop_stall" and spec.window_style != "open":
+        palette_items.append("glass pane windows")
+    if spec.has_props:
+        palette_items.append("barrels, chest, crafting table")
+    if spec.has_greenery:
+        palette_items.append("potted flowers & azalea/oak leaves")
+    if spec.has_lanterns:
+        palette_items.append("warm lanterns")
+    if spec.has_ground_pad:
+        palette_items.append("stone & gravel path border")
+    if spec.snow_roof:
+        palette_items.append("snow layer")
+
+    features: list[str] = []
+    if spec.building_style == "cottage":
+        features.append("Stone lower wainscoting walls and front doorstep stoop")
+    elif spec.building_style == "shop_stall":
+        features.append("Open-front counter with corner fence posts and side entry")
+    else:
+        features.append("Log-cornered timber walls with two-block front door")
+
+    if spec.roof_style == "flat_roof":
+        roof_label = (
+            f"Flat striped ({awning_labels[spec.awning_colors]}) canopy with slab rim"
+            if spec.building_style == "shop_stall" and spec.awning_colors != "none"
+            else "Flat plank deck with slab rim"
+        )
+    elif spec.building_style == "shop_stall" and spec.awning_colors != "none":
+        roof_label = f"Pitched striped ({awning_labels[spec.awning_colors]}) awning roof with 1-block overhang"
+    else:
+        roof_label = "Pitched stair gable roof with 1-block overhang and log-framed gables"
+    features.append(roof_label)
+
+    if spec.building_style != "shop_stall":
+        window_labels = {
+            "framed_panes": "Glass pane windows with sills, awnings, and side shutters",
+            "simple_panes": "Flush glass pane windows",
+            "open": "Open window cutouts (no glass)",
+        }
+        features.append(window_labels[spec.window_style])
+
+    if spec.has_props:
+        features.append(
+            "Barrels, storage chest, crafting bench, and carved counter paneling"
+            if spec.building_style == "shop_stall"
+            else "Interior chest, barrel, crafting bench, and back supply barrel"
+        )
+    if spec.has_greenery:
+        features.append(
+            "Potted counter flowers and climbing azalea/oak leaf corners"
+            if spec.building_style == "shop_stall"
+            else "Potted window flower boxes and flowering leaf corner bushes"
+        )
+    if spec.has_chimney:
+        features.append(f"Corner {spec.foundation_block} chimney rising above the roof")
+    if spec.has_lanterns:
+        features.append("Warm hanging lantern lighting (eaves/porch + interior)")
+    if spec.has_ground_pad:
+        features.append("1-block blended stone & gravel ground pad around base")
+    if spec.snow_roof:
+        features.append("Snow cap/layer along the roof")
+
+    lines = [
+        "=== Build Plan ===",
+        f"Style:      {style_labels[spec.building_style]}",
+        (
+            f"Footprint:  {spec.width}x{spec.length} base "
+            f"({layout.total_width}x{layout.total_length} total with overhang/pad)"
+        ),
+        f"Height:     {layout.total_height} blocks (walls: {spec.wall_height})",
+        f"Palette:    {', '.join(palette_items)}",
+        "Features:",
+        *[f"  - {item}" for item in features],
+    ]
+    if output_path is not None:
+        lines.append(f"Schematic:  {output_path}")
+    return "\n".join(lines)
+
+
 def main() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     default_out = repo_root / "schematics" / "prompt_cabin.schem"
 
     parser = argparse.ArgumentParser(
-        description="Convert a plain-English cabin prompt into JSON and a .schem file."
+        description="Convert a plain-English building prompt into a Build Plan, JSON, and .schem."
     )
     parser.add_argument(
         "--prompt",
         type=str,
-        default="Cozy oak cabin with dark oak trim, stone brick foundation, a chimney, and snow on the roof",
-        help="Plain-English description of the cabin to build.",
+        default="Decorated market shop stall with red striped awning, barrels, lanterns, and stone path border",
+        help="Plain-English description of the building to generate.",
     )
     parser.add_argument(
         "--out",
@@ -880,7 +1076,7 @@ def main() -> None:
     parser.add_argument(
         "--json-only",
         action="store_true",
-        help="Only print the generated JSON spec without writing a .schem file.",
+        help="Print the Build Plan and JSON spec without writing a .schem file.",
     )
     parser.add_argument(
         "--model",
@@ -895,18 +1091,32 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+<<<<<<< Updated upstream
     spec = prompt_to_spec(args.prompt, model=args.model, offline=args.offline)
     print("Generated CabinSpec JSON:")
     print(json.dumps(spec.to_dict(), indent=2))
+=======
+    spec = prompt_to_spec(args.prompt)
+>>>>>>> Stashed changes
 
-    if not args.json_only:
+    if args.json_only:
+        layout = CabinLayout(spec=spec)
+        print(format_build_plan(spec, layout))
+    else:
         layout = generate_schematic_from_spec(spec, args.out)
+<<<<<<< Updated upstream
         print()
         print(format_build_plan(spec, layout))
         print(
             f"\nCreated schematic: {args.out} "
             f"({layout.total_width}x{layout.total_height}x{layout.total_length})"
         )
+=======
+        print(format_build_plan(spec, layout, output_path=args.out))
+
+    print("\nGenerated Spec JSON:")
+    print(json.dumps(spec.to_dict(), indent=2))
+>>>>>>> Stashed changes
 
 
 if __name__ == "__main__":

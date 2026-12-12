@@ -1,10 +1,11 @@
-"""Schema, safe defaults, and validation for JSON cabin build specs."""
+"""Schema, safe defaults, and validation for JSON building specs."""
 
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 from typing import Any
 
+VALID_BUILDING_STYLES = ("cabin", "cottage", "shop_stall")
 VALID_WOODS = ("spruce", "oak", "dark_oak", "birch")
 VALID_SHAPES = ("rect", "circle", "ring")
 VALID_FRAME_STYLES = ("post_beam", "ribs", "stacked")
@@ -16,7 +17,19 @@ VALID_FOUNDATIONS = (
     "mossy_cobblestone",
     "deepslate_bricks",
 )
+<<<<<<< Updated upstream
 VALID_ROOF_STYLES = ("pitched_gable", "flat_roof", "dome")
+=======
+VALID_ROOF_STYLES = ("pitched_gable", "flat_roof")
+VALID_AWNING_COLORS = (
+    "none",
+    "red_white",
+    "pink_white",
+    "blue_white",
+    "yellow_white",
+    "green_white",
+)
+>>>>>>> Stashed changes
 VALID_WINDOW_STYLES = ("framed_panes", "simple_panes", "open")
 VALID_LIGHTING = ("standard", "warm")
 VALID_FURNISHING_STYLES = (
@@ -58,18 +71,34 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
+        "building_style": {
+            "type": "string",
+            "enum": list(VALID_BUILDING_STYLES),
+            "description": "Overall architectural style: cabin, cottage, or shop_stall.",
+            "default": "cabin",
+        },
         "width": {
             "type": "integer",
             "minimum": MIN_SIZE,
+<<<<<<< Updated upstream
             "maximum": MAX_WIDTH,
             "description": "Odd cabin footprint width in blocks (X axis, up to 17).",
+=======
+            "maximum": MAX_SIZE,
+            "description": "Odd footprint width in blocks (X axis).",
+>>>>>>> Stashed changes
             "default": 9,
         },
         "length": {
             "type": "integer",
             "minimum": MIN_SIZE,
+<<<<<<< Updated upstream
             "maximum": MAX_LENGTH,
             "description": "Odd cabin footprint length in blocks (Z axis, up to 21).",
+=======
+            "maximum": MAX_SIZE,
+            "description": "Odd footprint length in blocks (Z axis).",
+>>>>>>> Stashed changes
             "default": 9,
         },
         "shape": {
@@ -109,6 +138,12 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
             "type": "string",
             "enum": list(VALID_ROOF_STYLES),
             "default": "pitched_gable",
+        },
+        "awning_colors": {
+            "type": "string",
+            "enum": list(VALID_AWNING_COLORS),
+            "description": "Two-tone striped wool awning accent (best for shop_stall).",
+            "default": "none",
         },
         "primary_wood": {
             "type": "string",
@@ -178,6 +213,7 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
             "default": False,
         },
         "snow_roof": {"type": "boolean", "default": False},
+<<<<<<< Updated upstream
         "has_balcony": {
             "type": "boolean",
             "description": "Add an upper wrap-around wooden balcony/ledge with fence railing.",
@@ -197,6 +233,27 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
                 "or 'tower_crown' (stepped upper lantern cupola tier)."
             ),
             "default": "none",
+=======
+        "has_lanterns": {
+            "type": "boolean",
+            "description": "Add warm hanging and/or counter lantern lighting.",
+            "default": False,
+        },
+        "has_props": {
+            "type": "boolean",
+            "description": "Add barrels, chests, and market/cabin props.",
+            "default": False,
+        },
+        "has_greenery": {
+            "type": "boolean",
+            "description": "Add potted flowers, flower boxes, and leaf accents.",
+            "default": False,
+        },
+        "has_ground_pad": {
+            "type": "boolean",
+            "description": "Add a stone/path ground border around the base.",
+            "default": False,
+>>>>>>> Stashed changes
         },
     },
 }
@@ -204,8 +261,13 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
 
 @dataclass(frozen=True)
 class CabinSpec:
+<<<<<<< Updated upstream
     """Validated settings for generating a building schematic from JSON."""
+=======
+    """Validated settings for generating a cabin or village building schematic."""
+>>>>>>> Stashed changes
 
+    building_style: str = "cabin"
     width: int = 9
     length: int = 9
     shape: str = "rect"
@@ -214,6 +276,7 @@ class CabinSpec:
     stories: int = 1
     wall_height: int = 3
     roof_style: str = "pitched_gable"
+    awning_colors: str = "none"
     primary_wood: str = "spruce"
     trim_wood: str = "spruce"
     roof_material: str = "dark_oak"
@@ -228,9 +291,16 @@ class CabinSpec:
     has_chimney: bool = False
     has_forge: bool = False
     snow_roof: bool = False
+<<<<<<< Updated upstream
     has_balcony: bool = False
     has_porch: bool = False
     wing_style: str = "none"
+=======
+    has_lanterns: bool = False
+    has_props: bool = False
+    has_greenery: bool = False
+    has_ground_pad: bool = False
+>>>>>>> Stashed changes
 
     def to_dict(self) -> dict[str, Any]:
         """Return a plain dictionary matching the JSON schema."""
@@ -240,7 +310,7 @@ class CabinSpec:
     def from_dict(cls, data: dict[str, Any]) -> "CabinSpec":
         """Validate a raw dictionary (with safe defaults for omitted fields)."""
         if not isinstance(data, dict):
-            raise ValueError("Cabin spec must be a JSON object.")
+            raise ValueError("Build spec must be a JSON object.")
 
         allowed_keys = set(CABIN_JSON_SCHEMA["properties"].keys())
         unknown_keys = sorted(set(data.keys()) - allowed_keys)
@@ -249,6 +319,7 @@ class CabinSpec:
 
         defaults = cls()
 
+<<<<<<< Updated upstream
         shape = _validate_choice(
             data.get("shape", defaults.shape), "shape", VALID_SHAPES
         )
@@ -259,6 +330,12 @@ class CabinSpec:
             data.get("frame_style", defaults.frame_style),
             "frame_style",
             VALID_FRAME_STYLES,
+=======
+        building_style = _validate_choice(
+            data.get("building_style", defaults.building_style),
+            "building_style",
+            VALID_BUILDING_STYLES,
+>>>>>>> Stashed changes
         )
         width = _validate_odd_int(
             data.get("width", defaults.width), "width", MIN_SIZE, MAX_WIDTH
@@ -298,6 +375,11 @@ class CabinSpec:
             data.get("roof_style", default_roof_style),
             "roof_style",
             VALID_ROOF_STYLES,
+        )
+        awning_colors = _validate_choice(
+            data.get("awning_colors", defaults.awning_colors),
+            "awning_colors",
+            VALID_AWNING_COLORS,
         )
         primary_wood = _validate_choice(
             data.get("primary_wood", defaults.primary_wood),
@@ -362,6 +444,7 @@ class CabinSpec:
         snow_roof = _validate_bool(
             data.get("snow_roof", defaults.snow_roof), "snow_roof"
         )
+<<<<<<< Updated upstream
         has_balcony = _validate_bool(
             data.get("has_balcony", defaults.has_balcony), "has_balcony"
         )
@@ -372,9 +455,23 @@ class CabinSpec:
             data.get("wing_style", defaults.wing_style),
             "wing_style",
             VALID_WING_STYLES,
+=======
+        has_lanterns = _validate_bool(
+            data.get("has_lanterns", defaults.has_lanterns), "has_lanterns"
+        )
+        has_props = _validate_bool(
+            data.get("has_props", defaults.has_props), "has_props"
+        )
+        has_greenery = _validate_bool(
+            data.get("has_greenery", defaults.has_greenery), "has_greenery"
+        )
+        has_ground_pad = _validate_bool(
+            data.get("has_ground_pad", defaults.has_ground_pad), "has_ground_pad"
+>>>>>>> Stashed changes
         )
 
         return cls(
+            building_style=building_style,
             width=width,
             length=length,
             shape=shape,
@@ -383,6 +480,7 @@ class CabinSpec:
             stories=stories,
             wall_height=wall_height,
             roof_style=roof_style,
+            awning_colors=awning_colors,
             primary_wood=primary_wood,
             trim_wood=trim_wood,
             roof_material=roof_material,
@@ -397,9 +495,16 @@ class CabinSpec:
             has_chimney=has_chimney,
             has_forge=has_forge,
             snow_roof=snow_roof,
+<<<<<<< Updated upstream
             has_balcony=has_balcony,
             has_porch=has_porch,
             wing_style=wing_style,
+=======
+            has_lanterns=has_lanterns,
+            has_props=has_props,
+            has_greenery=has_greenery,
+            has_ground_pad=has_ground_pad,
+>>>>>>> Stashed changes
         )
 
 
