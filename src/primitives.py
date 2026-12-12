@@ -1035,3 +1035,348 @@ def build_stacked_crown(
             )
     blocks[(center_x, crown_base_y + 5, center_z)] = roof_slab_bottom
 
+
+def build_tree_trunk(
+    blocks: BlockGrid,
+    *,
+    center_x: int,
+    center_z: int,
+    deck_y: int,
+    log_y: str,
+    wood_block: str,
+    branch_x: str,
+    branch_z: str,
+    branch_reach: int = 4,
+    ladder_facing: str = "north",
+    add_trunk_ladder: bool = False,
+) -> None:
+    """Build a flared-root tree trunk, upper support branches, and a climbable ladder."""
+    # Ground-level earthy moss/root pad around the base of the trunk
+    root_pad_palette = (
+        "minecraft:moss_block",
+        "minecraft:rooted_dirt",
+        "minecraft:coarse_dirt",
+        "minecraft:mossy_cobblestone",
+    )
+    for dx in range(-3, 4):
+        for dz in range(-3, 4):
+            dist_sq = dx * dx + dz * dz
+            if dist_sq <= 10:
+                px, pz = center_x + dx, center_z + dz
+                blocks[(px, 0, pz)] = pick_textured_block(px, 0, pz, root_pad_palette)
+
+    # Core trunk cross (3x3 minus outer corners) rising from y=0 to deck_y - 1
+    for y in range(0, deck_y):
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                if abs(dx) == 1 and abs(dz) == 1:
+                    continue
+                blocks[(center_x + dx, y, center_z + dz)] = wood_block if y < 2 else log_y
+
+    # Flared cardinal & diagonal root buttresses anchored into y=0..2
+    for dx, dz in ((2, 0), (-2, 0), (0, 2), (0, -2), (1, 1), (-1, 1), (1, -1), (-1, -1)):
+        blocks[(center_x + dx, 0, center_z + dz)] = wood_block
+        blocks[(center_x + dx, 1, center_z + dz)] = wood_block
+    for dx, dz in ((3, 0), (-3, 0), (0, 3), (0, -3)):
+        # Keep the north ladder approach step clear at y=1
+        if (dx, dz) != (0, -3):
+            blocks[(center_x + dx, 0, center_z + dz)] = wood_block
+
+    # Diagonal support limbs fanning outward underneath the elevated deck
+    for step in range(2, branch_reach + 1):
+        limb_y = max(2, deck_y - 2 + (1 if step >= 3 else 0))
+        if limb_y >= deck_y:
+            limb_y = deck_y - 1
+        blocks[(center_x + step, limb_y, center_z)] = branch_x
+        blocks[(center_x - step, limb_y, center_z)] = branch_x
+        blocks[(center_x, limb_y, center_z + step)] = branch_z
+        blocks[(center_x, limb_y, center_z - step)] = branch_z
+        if step <= branch_reach - 1:
+            blocks[(center_x + step, limb_y, center_z + step)] = wood_block
+            blocks[(center_x - step, limb_y, center_z + step)] = wood_block
+            blocks[(center_x + step, limb_y, center_z - step)] = wood_block
+            blocks[(center_x - step, limb_y, center_z - step)] = wood_block
+
+    if add_trunk_ladder:
+        # Climbable ladder up the north trunk face with a clean step-off landing at y=0
+        ladder_z = center_z - 2
+        blocks[(center_x, 0, ladder_z)] = "minecraft:mossy_cobblestone"
+        blocks[(center_x, 0, ladder_z - 1)] = "minecraft:cobblestone"
+        for y in range(1, deck_y + 1):
+            blocks[(center_x, y, ladder_z)] = f"minecraft:ladder[facing={ladder_facing}]"
+
+
+def build_leaf_canopy(
+    blocks: BlockGrid,
+    *,
+    center_x: int,
+    center_z: int,
+    base_y: int,
+    radius: int,
+    wood_block: str,
+    leaf_palette: tuple[str, ...],
+    hanging_lantern_block: str | None = None,
+    drape_skirt: bool = False,
+) -> int:
+    """Build an organic multi-layered tree canopy with bough branches; returns top y."""
+    # Layer offsets: (y_offset, layer_radius) creating a wide, full rounded tree crown
+    layers = (
+        (0, radius),
+        (1, radius + 1),
+        (2, radius + 1),
+        (3, max(3, radius - 1)),
+        (4, max(2, radius - 2)),
+        (5, max(1, radius - 4)),
+    )
+    top_y = base_y
+    for y_off, layer_r in layers:
+        y = base_y + y_off
+        top_y = max(top_y, y)
+        mask = footprint_mask(
+            center_x - layer_r,
+            center_x + layer_r,
+            center_z - layer_r,
+            center_z + layer_r,
+            "circle",
+        )
+        for x, z in mask:
+            # Skip overwriting solid roof/cabin blocks on the lower canopy skirts
+            if y_off <= 1 and blocks.get((x, y, z), AIR) != AIR:
+                continue
+            # Slight organic edge notch on outermost ring for natural tree silhouette
+            if abs(x - center_x) + abs(z - center_z) == layer_r * 2 and (x + z) % 3 == 0:
+                continue
+            blocks[(x, y, z)] = pick_textured_block(x, y, z, leaf_palette)
+
+    if drape_skirt:
+        # Organic drooping leaf clusters hanging below the outer canopy edge
+        skirt_mask = footprint_mask(
+            center_x - radius, center_x + radius, center_z - radius, center_z + radius, "circle"
+        )
+        skirt_perim = mask_perimeter(skirt_mask)
+        for x, z in skirt_perim:
+            if blocks.get((x, base_y, z), AIR) != AIR and (x * 5 + z * 3) % 3 != 0:
+                if blocks.get((x, base_y - 1, z), AIR) == AIR:
+                    blocks[(x, base_y - 1, z)] = pick_textured_block(x, base_y - 1, z, leaf_palette)
+                    if (x + z * 2) % 4 == 0 and blocks.get((x, base_y - 2, z), AIR) == AIR:
+                        blocks[(x, base_y - 2, z)] = pick_textured_block(x, base_y - 2, z, leaf_palette)
+
+    # Interior crown boughs anchoring the leaves to the upper trunk
+    for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1), (2, 2), (-2, 2), (2, -2), (-2, -2)):
+        for y_off in (1, 2):
+            bx, bz = center_x + dx, center_z + dz
+            if blocks.get((bx, base_y + y_off, bz), AIR) in leaf_palette or y_off == 2:
+                blocks[(bx, base_y + y_off, bz)] = wood_block
+
+    # Hang warm lanterns from outer lower canopy boughs if requested
+    if hanging_lantern_block is not None:
+        bough_r = max(3, radius - 1)
+        for lx, lz in (
+            (center_x - bough_r, center_z - 2),
+            (center_x + bough_r, center_z - 2),
+            (center_x - bough_r, center_z + 2),
+            (center_x + bough_r, center_z + 2),
+        ):
+            if blocks.get((lx, base_y + 1, lz), AIR) != AIR and blocks.get((lx, base_y, lz), AIR) == AIR:
+                blocks[(lx, base_y, lz)] = hanging_lantern_block
+
+    return top_y
+
+
+def build_giant_mushroom(
+    blocks: BlockGrid,
+    x: int,
+    y: int,
+    z: int,
+    *,
+    stem_height: int = 2,
+    cap_block: str = "minecraft:red_mushroom_block",
+) -> None:
+    """Place a decorative giant mushroom with a stem and domed cap."""
+    for dy in range(stem_height):
+        blocks[(x, y + dy, z)] = "minecraft:mushroom_stem"
+    cap_y = y + stem_height
+    for dx in (-1, 0, 1):
+        for dz in (-1, 0, 1):
+            if abs(dx) == 1 and abs(dz) == 1:
+                continue
+            blocks[(x + dx, cap_y, z + dz)] = cap_block
+    blocks[(x, cap_y + 1, z)] = cap_block
+
+
+def build_tapered_hollow_trunk(
+    blocks: BlockGrid,
+    *,
+    center_x: int,
+    center_z: int,
+    trunk_height: int,
+    wood_block: str,
+    log_y: str,
+    floor_block: str,
+) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
+    """Build a flared-root tapered hollow trunk shell; returns (ground_interior, shaft_interior)."""
+    inner_r = 2
+    ground_interior = footprint_mask(
+        center_x - inner_r, center_x + inner_r, center_z - inner_r, center_z + inner_r, "circle"
+    )
+    for x, z in ground_interior:
+        blocks[(x, 0, z)] = floor_block
+
+    # Layer radii taper smoothly from wide root base (r=4) to thick mid-trunk (r=3)
+    shaft_mask = footprint_mask(
+        center_x - 3, center_x + 3, center_z - 3, center_z + 3, "circle"
+    )
+    shaft_perim = mask_perimeter(shaft_mask)
+    shaft_interior = shaft_mask - shaft_perim
+
+    for y in range(0, trunk_height + 1):
+        if y <= 2:
+            layer_r = 4
+        elif y <= 4:
+            layer_r = 3 if y == 4 else 4
+        else:
+            layer_r = 3
+        layer = footprint_mask(
+            center_x - layer_r, center_x + layer_r, center_z - layer_r, center_z + layer_r, "circle"
+        )
+        # Carve interior hollow room
+        inner = ground_interior if y <= 4 else shaft_interior
+        shell = layer - inner
+        for x, z in shell:
+            # Soften outer root corners at y=2..3 for organic root taper
+            if y == 2 and abs(x - center_x) + abs(z - center_z) >= 6:
+                continue
+            if y == 3 and abs(x - center_x) + abs(z - center_z) >= 5:
+                continue
+            blocks[(x, y, z)] = wood_block if y <= 3 else log_y
+
+    # Flared ground-level root ridges extending outward along cardinal axes
+    for dx, dz in ((5, 0), (-5, 0), (0, 5), (0, -5)):
+        blocks[(center_x + dx, 0, center_z + dz)] = wood_block
+    for dx, dz in ((4, 1), (4, -1), (-4, 1), (-4, -1), (1, 4), (-1, 4), (1, -4), (-1, -4)):
+        blocks[(center_x + dx, 0, center_z + dz)] = wood_block
+
+    return ground_interior, shaft_interior
+
+
+def build_voxel_chicken(
+    blocks: BlockGrid,
+    *,
+    center_x: int,
+    base_z: int,
+    floor_block: str,
+    pillar_block: str,
+) -> tuple[set[tuple[int, int]], tuple[int, int]]:
+    """Build a giant hollow Minecraft chicken-shaped base facing north (-Z).
+
+    Returns (body_interior_cells, (ladder_x, ladder_z)) so the caller can furnish it.
+    """
+    white = "minecraft:white_concrete"
+    white_tex = ("minecraft:white_concrete", "minecraft:white_concrete", "minecraft:white_wool")
+    red = "minecraft:red_concrete"
+    yellow = "minecraft:yellow_concrete"
+    black = "minecraft:black_concrete"
+
+    # Body spans 9 wide (center_x-4 .. center_x+4), 9 deep (base_z+6 .. base_z+14), y=4..10
+    bx0, bx1 = center_x - 4, center_x + 4
+    bz0, bz1 = base_z + 6, base_z + 14
+
+    # Grounded meadow pad & front path leading under the belly between the legs
+    pad_palette = ("minecraft:grass_block", "minecraft:grass_block", "minecraft:moss_block")
+    for x in range(bx0 - 2, bx1 + 3):
+        for z in range(base_z + 1, bz1 + 3):
+            blocks[(x, 0, z)] = pick_textured_block(x, 0, z, pad_palette)
+    for z in range(base_z + 1, bz0 + 5):
+        blocks[(center_x, 0, z)] = "minecraft:cobblestone"
+        blocks[(center_x - 1, 0, z)] = "minecraft:mossy_cobblestone" if z % 2 == 0 else "minecraft:grass_block"
+        blocks[(center_x + 1, 0, z)] = "minecraft:mossy_cobblestone" if z % 2 == 1 else "minecraft:grass_block"
+
+    # Yellow legs (x = center_x +/- 2, z = base_z + 10) and 3-toed feet on y=0
+    leg_z = base_z + 10
+    for lx in (center_x - 2, center_x + 2):
+        for y in range(0, 4):
+            blocks[(lx, y, leg_z)] = yellow
+        blocks[(lx, 0, leg_z - 1)] = yellow
+        for tx in (lx - 1, lx, lx + 1):
+            blocks[(tx, 0, leg_z - 2)] = yellow
+
+    # Hollow white body shell (y=4..10) with plank interior floor
+    body_interior: set[tuple[int, int]] = set()
+    for x in range(bx0, bx1 + 1):
+        for z in range(bz0, bz1 + 1):
+            is_shell = x in (bx0, bx1) or z in (bz0, bz1)
+            if is_shell:
+                blocks[(x, 4, z)] = white
+            else:
+                blocks[(x, 4, z)] = floor_block
+                body_interior.add((x, z))
+            for y in range(5, 10):
+                if is_shell:
+                    blocks[(x, y, z)] = pick_textured_block(x, y, z, white_tex) if y >= 8 else white
+            blocks[(x, 10, z)] = pick_textured_block(x, 10, z, white_tex)
+
+    # Under-belly access ladder climbing cleanly into the body room
+    ladder_x, ladder_z = center_x, leg_z
+    blocks[(ladder_x, 4, ladder_z)] = AIR
+    for y in range(1, 4):
+        blocks[(ladder_x, y, ladder_z + 1)] = pillar_block
+    for y in range(1, 5):
+        blocks[(ladder_x, y, ladder_z)] = "minecraft:ladder[facing=north]"
+
+    # Sculpted side wings (x = bx0-1, bx1+1) with folded white-stained-glass wing windows
+    for wx, outer_x in ((bx0, bx0 - 1), (bx1, bx1 + 1)):
+        for z in range(bz0 + 1, bz1 - 1):
+            for y in range(5, 9):
+                is_wing_window = y == 7 and z in (bz0 + 3, bz0 + 4)
+                if is_wing_window:
+                    blocks[(wx, y, z)] = "minecraft:white_stained_glass"
+                    blocks[(outer_x, y, z)] = AIR
+                else:
+                    blocks[(outer_x, y, z)] = pick_textured_block(outer_x, y, z, white_tex)
+
+    # Stepped white tail feathers at the back (z = bz1+1 .. bz1+2, connected solidly)
+    for x in range(center_x - 2, center_x + 3):
+        for y in range(6, 11):
+            blocks[(x, y, bz1 + 1)] = white
+    for x in range(center_x - 1, center_x + 2):
+        for y in range(8, 11):
+            blocks[(x, y, bz1 + 2)] = "minecraft:white_wool"
+
+    # Neck/chest transition and 5x5x5 voxel head (x = center_x-2..center_x+2, z = base_z+2..base_z+6)
+    hx0, hx1 = center_x - 2, center_x + 2
+    hz0, hz1 = base_z + 2, base_z + 6
+    for x in range(hx0, hx1 + 1):
+        for z in range(hz1 - 1, bz0 + 1):
+            for y in range(7, 11):
+                blocks[(x, y, z)] = white
+    for x in range(hx0, hx1 + 1):
+        for z in range(hz0, hz1 + 1):
+            for y in range(10, 15):
+                blocks[(x, y, z)] = white
+
+    # Black eyes on head sides
+    blocks[(hx0, 12, hz0 + 1)] = black
+    blocks[(hx1, 12, hz0 + 1)] = black
+
+    # Yellow beak protruding forward (z = base_z .. base_z+1, y = 11..12)
+    for x in range(center_x - 1, center_x + 2):
+        blocks[(x, 11, hz0 - 1)] = yellow
+        blocks[(x, 12, hz0 - 1)] = yellow
+        blocks[(x, 11, hz0 - 2)] = yellow
+
+    # Red wattle seated flush under the beak and anchored to the chest/chin
+    blocks[(center_x, 10, hz0 - 1)] = red
+    blocks[(center_x, 9, hz0)] = red
+    blocks[(center_x, 9, hz0 - 1)] = red
+
+    # Red comb crowning the top of the head (y = 15..16)
+    for z in range(hz0, hz1):
+        blocks[(center_x, 15, z)] = red
+    for z in range(hz0 + 1, hz1 - 1):
+        blocks[(center_x, 16, z)] = red
+
+    return body_interior, (ladder_x, ladder_z)
+
+
+
+

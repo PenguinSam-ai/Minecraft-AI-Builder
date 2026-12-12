@@ -5,7 +5,14 @@ import json
 from pathlib import Path
 from typing import Any
 
-VALID_BUILDING_STYLES = ("cabin", "cottage", "shop_stall")
+VALID_BUILDING_STYLES = (
+    "cabin",
+    "cottage",
+    "shop_stall",
+    "treehouse",
+    "tree_base",
+    "chicken_base",
+)
 VALID_WOODS = ("spruce", "oak", "dark_oak", "birch")
 VALID_SHAPES = ("rect", "circle", "ring")
 VALID_FRAME_STYLES = ("post_beam", "ribs", "stacked")
@@ -49,6 +56,8 @@ MIN_STORIES = 1
 MAX_STORIES = 2
 MIN_RADIUS = 3
 MAX_RADIUS = 8
+MIN_ELEVATION = 0
+MAX_ELEVATION = 12
 
 CONTRAST_ROOF_WOODS: dict[str, str] = {
     "birch": "spruce",
@@ -70,7 +79,7 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
         "building_style": {
             "type": "string",
             "enum": list(VALID_BUILDING_STYLES),
-            "description": "Overall architectural style: cabin, cottage, or shop_stall.",
+            "description": "Overall architectural style: cabin, cottage, shop_stall, treehouse, tree_base, or chicken_base.",
             "default": "cabin",
         },
         "width": {
@@ -119,6 +128,13 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
             "maximum": MAX_WALL_HEIGHT,
             "description": "Interior wall height in blocks above the floor.",
             "default": 3,
+        },
+        "elevation": {
+            "type": "integer",
+            "minimum": MIN_ELEVATION,
+            "maximum": MAX_ELEVATION,
+            "description": "Ground-to-deck elevation in blocks (0 for grounded builds, 6-10 for treehouses).",
+            "default": 0,
         },
         "roof_style": {
             "type": "string",
@@ -239,6 +255,11 @@ CABIN_JSON_SCHEMA: dict[str, Any] = {
             "description": "Add a stone/path ground border around the base.",
             "default": False,
         },
+        "has_hanging_patio": {
+            "type": "boolean",
+            "description": "Attach an overhanging patio deck with railings and stilt supports (for treehouse builds).",
+            "default": False,
+        },
     },
 }
 
@@ -255,6 +276,7 @@ class CabinSpec:
     frame_style: str = "post_beam"
     stories: int = 1
     wall_height: int = 3
+    elevation: int = 0
     roof_style: str = "pitched_gable"
     awning_colors: str = "none"
     primary_wood: str = "spruce"
@@ -278,6 +300,7 @@ class CabinSpec:
     has_props: bool = False
     has_greenery: bool = False
     has_ground_pad: bool = False
+    has_hanging_patio: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Return a plain dictionary matching the JSON schema."""
@@ -345,6 +368,13 @@ class CabinSpec:
         )
         if stories == 2 and wall_height < 7:
             wall_height = 8
+        default_elevation = 7 if building_style == "treehouse" else defaults.elevation
+        elevation = _validate_int_range(
+            data.get("elevation", default_elevation),
+            "elevation",
+            MIN_ELEVATION,
+            MAX_ELEVATION,
+        )
         default_roof_style = "dome" if shape in ("circle", "ring") else defaults.roof_style
         roof_style = _validate_choice(
             data.get("roof_style", default_roof_style),
@@ -442,6 +472,10 @@ class CabinSpec:
         has_ground_pad = _validate_bool(
             data.get("has_ground_pad", defaults.has_ground_pad), "has_ground_pad"
         )
+        has_hanging_patio = _validate_bool(
+            data.get("has_hanging_patio", defaults.has_hanging_patio),
+            "has_hanging_patio",
+        )
 
         return cls(
             building_style=building_style,
@@ -452,6 +486,7 @@ class CabinSpec:
             frame_style=frame_style,
             stories=stories,
             wall_height=wall_height,
+            elevation=elevation,
             roof_style=roof_style,
             awning_colors=awning_colors,
             primary_wood=primary_wood,
@@ -475,6 +510,7 @@ class CabinSpec:
             has_props=has_props,
             has_greenery=has_greenery,
             has_ground_pad=has_ground_pad,
+            has_hanging_patio=has_hanging_patio,
         )
 
 

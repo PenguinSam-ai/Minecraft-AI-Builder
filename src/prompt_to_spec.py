@@ -14,10 +14,12 @@ try:
     from build_spec import (
         CABIN_JSON_SCHEMA,
         MAX_LENGTH,
+        MAX_ELEVATION,
         MAX_RADIUS,
         MAX_STORIES,
         MAX_WALL_HEIGHT,
         MAX_WIDTH,
+        MIN_ELEVATION,
         MIN_RADIUS,
         MIN_SIZE,
         MIN_STORIES,
@@ -44,10 +46,12 @@ except ImportError:
     from src.build_spec import (
         CABIN_JSON_SCHEMA,
         MAX_LENGTH,
+        MAX_ELEVATION,
         MAX_RADIUS,
         MAX_STORIES,
         MAX_WALL_HEIGHT,
         MAX_WIDTH,
+        MIN_ELEVATION,
         MIN_RADIUS,
         MIN_SIZE,
         MIN_STORIES,
@@ -87,6 +91,9 @@ Rules:
 9. For two-story houses/farmhouses/manors/villas, set "stories": 2, "wall_height": 8, and scale footprint (e.g. 13x11 to 15x13). For barns/storage halls, use longer footprints (e.g. 13x17). For blacksmiths/workshops/forges, set "has_forge": true and "has_chimney": true.
 10. Set "wing_style" to compose attached wings or stepped upper tiers: "greenhouse" for an attached glass conservatory wing, "side_room" for an attached study/bedroom/annex wing, "workshop" for an attached craft/forge annex, "tower_crown" for a stepped upper cupola/turret tier, or "none" otherwise.
 11. Set "furnishing_style" ("cozy", "bedroom", "library", "workshop", "farmhouse", or "none" for open-air pillars/unfurnished builds) and "accent_color" ("red", "brown", "green", "blue", "orange", "white") to match the room's theme.
+12. For treehouses or treetop/canopy houses, set "building_style": "treehouse", "elevation": 6-10 (default 7, or 9 for tall/large), larger scale ("width": 13-15, "length": 13-15, "wall_height": 4), "has_greenery": true, and "has_lanterns": true. Set "has_hanging_patio": true if a hanging/overhanging side patio is requested.
+13. For bases inside or shaped like a tree trunk ("tree_base"), ALWAYS set "building_style": "tree_base", "wing_style": "none", "width": 9, "length": 9, "wall_height": 12, "has_chimney": true, "has_greenery": true, "has_lanterns": true, and "has_props": true.
+14. For chicken-shaped bases ("chicken_base", e.g. "base shaped like a chicken"), ALWAYS set "building_style": "chicken_base", "wing_style": "none", "lighting": "warm", "has_lanterns": true, and "has_greenery": true.
 
 Allowed values:
 - building_style: {", ".join(VALID_BUILDING_STYLES)}
@@ -209,12 +216,21 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
         wall_height = 8
     default_roof_style = "dome" if shape in ("circle", "ring") else defaults["roof_style"]
 
+    building_style = _sanitize_choice(
+        raw_data.get("building_style", defaults["building_style"]),
+        defaults["building_style"],
+        VALID_BUILDING_STYLES,
+    )
+    default_elevation = 7 if building_style == "treehouse" else defaults["elevation"]
+    elevation = _sanitize_int_range(
+        raw_data.get("elevation", default_elevation),
+        default_elevation,
+        MIN_ELEVATION,
+        MAX_ELEVATION,
+    )
+
     return {
-        "building_style": _sanitize_choice(
-            raw_data.get("building_style", defaults["building_style"]),
-            defaults["building_style"],
-            VALID_BUILDING_STYLES,
-        ),
+        "building_style": building_style,
         "width": width,
         "length": length,
         "shape": shape,
@@ -222,6 +238,7 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
         "frame_style": frame_style,
         "stories": stories,
         "wall_height": wall_height,
+        "elevation": elevation,
         "roof_style": _sanitize_choice(
             raw_data.get("roof_style", default_roof_style),
             default_roof_style,
@@ -323,6 +340,10 @@ def sanitize_spec_dict(raw_data: Any) -> dict[str, Any]:
             raw_data.get("has_ground_pad", defaults["has_ground_pad"]),
             defaults["has_ground_pad"],
         ),
+        "has_hanging_patio": _sanitize_bool(
+            raw_data.get("has_hanging_patio", defaults["has_hanging_patio"]),
+            defaults["has_hanging_patio"],
+        ),
     }
 
 
@@ -404,6 +425,43 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     text = prompt.lower()
     spec_data = CabinSpec().to_dict()
     is_tower = any(kw in text for kw in ("watchtower", "tower"))
+    is_chicken_base = any(kw in text for kw in ("chicken", "rooster", "hen house", "henhouse"))
+    is_tree_base = (not is_chicken_base) and (
+        any(
+            kw in text
+            for kw in (
+                "shaped like a tree",
+                "shape of a tree",
+                "tree-shaped",
+                "tree shaped",
+                "tree base",
+                "tree-base",
+                "tree trunk",
+                "hollow tree",
+                "inside a tree",
+                "inside the tree",
+                "in a tree",
+                "into a tree",
+            )
+        )
+        or (
+            re.search(r"\btree\b", text) is not None
+            and any(
+                kw in text
+                for kw in ("base", "trunk", "hollow", "roots", "mushrooms", "inside")
+            )
+            and not any(
+                kw in text
+                for kw in ("treehouse", "tree house", "tree-house", "patio")
+            )
+        )
+    )
+    is_treehouse = (not is_chicken_base) and (not is_tree_base) and any(
+        kw in text for kw in ("treehouse", "tree house", "tree-house", "canopy house", "treetop")
+    )
+    has_hanging_patio = is_treehouse and any(
+        kw in text for kw in ("hanging patio", "patio", "overhanging deck", "side patio")
+    )
     is_lighthouse = "lighthouse" in text
     is_ring = any(kw in text for kw in ("ring", "donut", "doughnut", "courtyard", "atrium"))
     is_circle = (
@@ -447,14 +505,25 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         )
     )
 
-    if is_ring:
+    if is_chicken_base:
+        spec_data["building_style"] = "chicken_base"
+    elif is_tree_base:
+        spec_data["building_style"] = "tree_base"
+    elif is_treehouse:
+        spec_data["building_style"] = "treehouse"
+        spec_data["has_hanging_patio"] = has_hanging_patio
+    elif is_ring:
         spec_data["shape"] = "ring"
     elif is_circle:
         spec_data["shape"] = "circle"
 
     # Building style keywords (for rectangular cabin/cottage/shop_stall builds)
-    if spec_data["shape"] == "rect" and not (
-        is_tower or is_manor or is_farmhouse or is_barn or is_blacksmith
+    if (
+        not is_chicken_base
+        and not is_tree_base
+        and not is_treehouse
+        and spec_data["shape"] == "rect"
+        and not (is_tower or is_manor or is_farmhouse or is_barn or is_blacksmith)
     ):
         if any(
             word in text
@@ -472,19 +541,32 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         elif "cottage" in text:
             spec_data["building_style"] = "cottage"
 
-    # Footprint size keywords (explicit radius / NxM > shape & structure preset > soulful broad > default)
+    # Footprint size keywords (explicit radius / NxM > treehouse / shape / preset > default)
     radius_match = re.search(r"\bradius\s*(?:of\s*)?(\d+)\b", text)
     dim_match = re.search(r"\b(\d+)\s*x\s*(\d+)\b", text)
-    if radius_match and spec_data["shape"] in ("circle", "ring"):
-        radius = max(MIN_RADIUS, min(MAX_RADIUS, int(radius_match.group(1))))
-        spec_data["radius"] = radius
-        spec_data["width"] = (2 * radius) + 1
-        spec_data["length"] = (2 * radius) + 1
-    elif dim_match:
+    if dim_match:
         spec_data["width"] = _snap_odd(int(dim_match.group(1)), MIN_SIZE, MAX_WIDTH)
         spec_data["length"] = _snap_odd(int(dim_match.group(2)), MIN_SIZE, MAX_LENGTH)
         if spec_data["shape"] in ("circle", "ring"):
             spec_data["radius"] = (min(spec_data["width"], spec_data["length"]) - 1) // 2
+    elif is_chicken_base:
+        spec_data["width"] = 9
+        spec_data["length"] = 9
+    elif is_tree_base:
+        spec_data["width"] = 11 if is_large else 9
+        spec_data["length"] = 11 if is_large else 9
+    elif is_treehouse:
+        if has_hanging_patio:
+            tree_size = 11 if is_large else 9
+        else:
+            tree_size = 15 if is_large else (11 if "small" in text else 13)
+        spec_data["width"] = tree_size
+        spec_data["length"] = tree_size
+    elif radius_match and spec_data["shape"] in ("circle", "ring"):
+        radius = max(MIN_RADIUS, min(MAX_RADIUS, int(radius_match.group(1))))
+        spec_data["radius"] = radius
+        spec_data["width"] = (2 * radius) + 1
+        spec_data["length"] = (2 * radius) + 1
     elif spec_data["shape"] in ("circle", "ring"):
         radius = 3 if "small" in text else (6 if is_large else (4 if is_lighthouse else 5))
         spec_data["radius"] = radius
@@ -515,11 +597,29 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         spec_data["width"] = 11
         spec_data["length"] = 9
 
-    # Vertical height and story count
+    # Vertical height, elevation, and story count
+    elev_match = re.search(
+        r"\b(?:elevated|elevation|off the ground|above ground)\s*(?:by|of)?\s*(\d+)\b",
+        text,
+    )
+    if is_treehouse:
+        if elev_match:
+            spec_data["elevation"] = max(5, min(MAX_ELEVATION, int(elev_match.group(1))))
+        elif re.search(r"\btall\b", text) or "high" in text or is_large:
+            spec_data["elevation"] = 9
+        else:
+            spec_data["elevation"] = 7
+
     height_match = re.search(r"\b(\d+)\s*blocks?\s*tall\b|\bheight\s*(?:of\s*)?(\d+)\b", text)
     if height_match:
         raw_h = int(height_match.group(1) or height_match.group(2))
         spec_data["wall_height"] = max(MIN_WALL_HEIGHT, min(MAX_WALL_HEIGHT, raw_h))
+    elif is_chicken_base:
+        spec_data["wall_height"] = 6
+    elif is_tree_base:
+        spec_data["wall_height"] = 12
+    elif is_treehouse:
+        spec_data["wall_height"] = 4
     elif is_lighthouse or is_tower:
         spec_data["wall_height"] = 12 if (re.search(r"\btall\b", text) or "high" in text or is_lighthouse) else 10
     elif is_two_story:
@@ -582,7 +682,9 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         kw in text for kw in ("riverside", "lakeside", "creek", "coastal", "meadow", "countryside")
     )
     if not has_explicit_wood:
-        if is_mystical:
+        if is_treehouse or is_tree_base:
+            spec_data["primary_wood"] = "oak"
+        elif is_mystical:
             spec_data["primary_wood"] = "dark_oak"
         elif is_woodland or is_alpine:
             spec_data["primary_wood"] = "spruce"
@@ -591,6 +693,8 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
 
     if trim_wood is not None:
         spec_data["trim_wood"] = trim_wood
+    elif (is_treehouse or is_tree_base) and not has_explicit_wood:
+        spec_data["trim_wood"] = "oak"
     elif not has_explicit_wood and (is_woodland or is_alpine):
         spec_data["trim_wood"] = "dark_oak"
     elif not has_explicit_wood and (is_waterside or spec_data["building_style"] in ("cottage", "shop_stall")):
@@ -603,7 +707,7 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         if trim_wood and spec_data["shape"] in ("circle", "ring")
         else contrasting_roof_wood(spec_data["primary_wood"])
     )
-    if "bark log" in text or "unstripped" in text:
+    if is_tree_base or "bark log" in text or "unstripped" in text:
         spec_data["stripped_logs"] = False
 
     # Foundation materials (explicit first, then cohesive atmosphere defaults)
@@ -633,32 +737,33 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         "",
         text,
     )
-    if any(
-        kw in text_without_foundation
-        for kw in (
-            "stone wall",
-            "cobblestone wall",
-            "deepslate wall",
-            "stone cabin",
-            "cobblestone cabin",
-            "stone manor",
-            "stone brick manor",
-            "stone brick house",
-            "stone brick and ",
-            "deepslate and ",
-            "stone and ",
-            "cobblestone and ",
-        )
-    ) or (
-        (is_tower or is_blacksmith or is_lighthouse)
-        and any(
+    if not (is_tree_base or is_chicken_base or is_treehouse):
+        if any(
             kw in text_without_foundation
-            for kw in ("cobblestone", "stone", "deepslate", "mossy")
-        )
-    ):
-        spec_data["wall_material"] = "stone"
-    elif "glass" in text_without_glass_wing.replace("no glass", ""):
-        spec_data["wall_material"] = "glass"
+            for kw in (
+                "stone wall",
+                "cobblestone wall",
+                "deepslate wall",
+                "stone cabin",
+                "cobblestone cabin",
+                "stone manor",
+                "stone brick manor",
+                "stone brick house",
+                "stone brick and ",
+                "deepslate and ",
+                "stone and ",
+                "cobblestone and ",
+            )
+        ) or (
+            (is_tower or is_blacksmith or is_lighthouse)
+            and any(
+                kw in text_without_foundation
+                for kw in ("cobblestone", "stone", "deepslate", "mossy")
+            )
+        ):
+            spec_data["wall_material"] = "stone"
+        elif "glass" in text_without_glass_wing.replace("no glass", ""):
+            spec_data["wall_material"] = "glass"
 
     # Frame style, roof, wall enclosure mode, windows, lighting, and features
     if is_lighthouse or any(kw in text for kw in ("stacked", "tiered", "pagoda")):
@@ -734,13 +839,18 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     elif "simple window" in text or "no shutter" in text:
         spec_data["window_style"] = "simple_panes"
 
-    if is_farmhouse or is_manor or is_soulful_broad or any(
-        kw in text for kw in ("porch", "veranda", "front deck")
+    if not is_chicken_base and not is_treehouse and not is_tree_base and (
+        is_farmhouse
+        or is_manor
+        or is_soulful_broad
+        or any(kw in text for kw in ("porch", "veranda", "front deck"))
     ):
         if spec_data["shape"] == "rect" and spec_data["wall_mode"] != "pillars" and not is_tower:
             spec_data["has_porch"] = True
 
-    if any(kw in text for kw in ("balcony", "ledge", "lookout deck", "observation deck")):
+    if not is_chicken_base and not is_treehouse and not is_tree_base and any(
+        kw in text for kw in ("balcony", "ledge", "lookout deck", "observation deck")
+    ):
         spec_data["has_balcony"] = True
 
     if is_blacksmith:
@@ -750,6 +860,7 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     if (
         "chimney" in text
         or "fireplace" in text
+        or is_tree_base
         or (is_soulful_broad and spec_data["shape"] == "rect" and spec_data["wall_mode"] == "enclosed" and not is_tower)
     ):
         spec_data["has_chimney"] = True
@@ -765,7 +876,10 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         and spec_data["wall_material"] != "glass"
     )
     is_enclosed_rect = (
-        spec_data["shape"] == "rect"
+        not is_chicken_base
+        and not is_treehouse
+        and not is_tree_base
+        and spec_data["shape"] == "rect"
         and spec_data["wall_mode"] == "enclosed"
         and spec_data["building_style"] != "shop_stall"
     )
@@ -781,7 +895,9 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
         for kw in ("side room", "side wing", "study wing", "bedroom wing", "library wing", "wing", "annex")
     ) and is_enclosed_rect:
         spec_data["wing_style"] = "side_room"
-    elif any(kw in text for kw in ("cupola", "crown", "turret", "lantern tier", "pagoda", "shrine", "temple")):
+    elif not is_chicken_base and not is_treehouse and not is_tree_base and any(
+        kw in text for kw in ("cupola", "crown", "turret", "lantern tier", "pagoda", "shrine", "temple")
+    ):
         spec_data["wing_style"] = "tower_crown"
     elif is_soulful_broad and is_enclosed_rect and not is_tower:
         if any(kw in text for kw in ("sanctuary", "haven", "hideaway", "botanical", "forest", "woodland")):
@@ -825,13 +941,15 @@ def offline_prompt_to_dict(prompt: str) -> dict[str, Any]:
     else:
         spec_data["accent_color"] = "red"
 
-    if any(word in text for word in ("lantern", "lighting", "warm", "porch light")):
+    if any(word in text for word in ("lantern", "lighting", "warm", "porch light")) or is_treehouse or is_tree_base or is_chicken_base:
         spec_data["has_lanterns"] = True
+        if is_treehouse or is_tree_base or is_chicken_base:
+            spec_data["lighting"] = "warm"
 
-    if any(word in text for word in ("barrel", "crate", "chest", "prop", "decorated")) or spec_data["building_style"] == "shop_stall":
+    if any(word in text for word in ("barrel", "crate", "chest", "prop", "decorated", "details")) or spec_data["building_style"] in ("shop_stall", "tree_base"):
         spec_data["has_props"] = True
 
-    if is_flower_theme:
+    if is_flower_theme or is_treehouse or is_tree_base or is_chicken_base:
         spec_data["has_greenery"] = True
 
     if any(word in text for word in ("ground pad", "stone pad", "path border", "ground border", "path", "blend")):
@@ -848,6 +966,9 @@ def format_build_plan(
         "cabin": "Timber Cabin",
         "cottage": "Countryside Cottage",
         "shop_stall": "Village Market / Flower Stall",
+        "treehouse": "Elevated Treehouse",
+        "tree_base": "Hollow Tree Trunk Base",
+        "chicken_base": "Minecraft Chicken-Shaped Base",
     }
     awning_labels = {
         "red_white": "red & white wool",
@@ -857,7 +978,9 @@ def format_build_plan(
         "green_white": "green & white wool",
     }
     wall_desc = (
-        "open-front market counter with fence posts"
+        "white concrete voxel chicken shell with wings, tail, red comb/wattle, yellow beak & legs"
+        if spec.building_style == "chicken_base"
+        else "open-front market counter with fence posts"
         if spec.building_style == "shop_stall"
         else "corner pillars only"
         if spec.wall_mode == "pillars"
@@ -867,7 +990,7 @@ def format_build_plan(
         if spec.wall_material == "glass"
         else f"{spec.primary_wood}_planks walls"
     )
-    if spec.wall_mode == "open_front" and spec.building_style != "shop_stall":
+    if spec.wall_mode == "open_front" and spec.building_style not in ("shop_stall", "chicken_base"):
         wall_desc += " (open front)"
     beam_label = f"stripped_{spec.trim_wood}_log" if spec.stripped_logs else f"{spec.trim_wood}_log"
     shape_desc = (
@@ -876,15 +999,37 @@ def format_build_plan(
     roof_desc = (
         f"striped awning ({awning_labels[spec.awning_colors]})"
         if spec.building_style == "shop_stall" and spec.awning_colors != "none"
+        else "treetop glass lookout & multi-tier leaf canopy"
+        if spec.building_style == "tree_base"
+        else "sculpted white chicken head, red comb, and back curve"
+        if spec.building_style == "chicken_base"
         else f"{spec.roof_style} in {spec.roof_material}"
     )
 
     lines = [
         "Build Plan:",
-        f"- Style & shape: {style_labels[spec.building_style]} ({shape_desc}), {spec.width}x{spec.length} footprint, stories={spec.stories}, wall_height={spec.wall_height}",
+        f"- Style & shape: {style_labels[spec.building_style]} ({shape_desc}), {spec.width}x{spec.length} footprint, stories={spec.stories}, wall_height={spec.wall_height}"
+        + (f", elevation={layout.deck_y}" if spec.building_style == "treehouse" else ""),
         f"- Materials & frame: {wall_desc}, {spec.frame_style} frame ({beam_label}), {spec.foundation_block} textured stone",
         f"- Roof: {roof_desc} (y={layout.roof_base_y} to y={layout.roof_peak_y})",
     ]
+    if spec.building_style == "chicken_base":
+        lines.append(
+            "- Chicken base structure: white concrete/wool body & wings, yellow legs/beak, red comb & wattle, under-belly ladder entrance, and furnished interior"
+        )
+    elif spec.building_style == "tree_base":
+        lines.append(
+            "- Tree base structure: flared roots tapering into habitable hollow trunk, recessed doorway with steps, side stone annex/brick chimney, branch lookout, giant mushrooms, and treetop glass crown + canopy"
+        )
+    elif spec.building_style == "treehouse":
+        if spec.has_hanging_patio:
+            lines.append(
+                f"- Elevated structure: ground trunk entrance & ladder to y={layout.deck_y}, elevated furnished room, attached overhanging west patio with railings/stilts, and full leaf canopy"
+            )
+        else:
+            lines.append(
+                f"- Elevated structure: flared-root trunk & support branches to y={layout.deck_y}, front ladder access, wrap-around deck railing, and multi-tier leaf canopy"
+            )
     if spec.furnishing_style != "none" and spec.wall_mode != "pillars" and spec.building_style != "shop_stall":
         zones = (
             "ground kitchen/living + upper bedroom/study loft"
@@ -920,9 +1065,9 @@ def format_build_plan(
         lines.append(
             f"- Forge: campfire hearth, blast furnace, anvil, cauldron, and tall chimney to y={layout.roof_peak_y + 2}"
         )
-    elif spec.has_chimney:
+    elif spec.has_chimney and spec.building_style != "tree_base":
         lines.append(f"- Chimney: {spec.foundation_block} shaft to y={layout.roof_peak_y + 1}")
-    if spec.has_props:
+    if spec.has_props and spec.building_style != "tree_base":
         lines.append(
             "- Props: barrels, storage chest, crafting bench, and counter paneling"
             if spec.building_style == "shop_stall"
@@ -932,6 +1077,8 @@ def format_build_plan(
         lines.append(
             "- Greenery: potted counter flowers and climbing azalea/oak leaf corners"
             if spec.building_style == "shop_stall"
+            else "- Greenery: multi-tier leaf canopy, giant mushrooms/flora, and potted accents"
+            if spec.building_style in ("tree_base", "treehouse")
             else "- Greenery: potted window flower boxes and flowering leaf corner bushes"
         )
     if spec.has_ground_pad:

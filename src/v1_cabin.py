@@ -18,7 +18,9 @@ try:
         build_domed_roof,
         build_flat_roof_deck,
         build_forge_station,
+        build_giant_mushroom,
         build_interior_floor_with_ladder,
+        build_leaf_canopy,
         build_masked_platform,
         build_masked_shell,
         build_pitched_roof,
@@ -26,6 +28,9 @@ try:
         build_railing_ring,
         build_side_wing,
         build_stacked_crown,
+        build_tapered_hollow_trunk,
+        build_tree_trunk,
+        build_voxel_chicken,
         build_wall_shell,
         compute_bay_centers,
         compute_bay_dividers,
@@ -49,7 +54,9 @@ except ImportError:
         build_domed_roof,
         build_flat_roof_deck,
         build_forge_station,
+        build_giant_mushroom,
         build_interior_floor_with_ladder,
+        build_leaf_canopy,
         build_masked_platform,
         build_masked_shell,
         build_pitched_roof,
@@ -57,6 +64,9 @@ except ImportError:
         build_railing_ring,
         build_side_wing,
         build_stacked_crown,
+        build_tapered_hollow_trunk,
+        build_tree_trunk,
+        build_voxel_chicken,
         build_wall_shell,
         compute_bay_centers,
         compute_bay_dividers,
@@ -144,6 +154,7 @@ class CabinMaterials:
     beam_z: str
     log_y: str
     log_z: str
+    wood_block: str
     slab_bottom: str
     slab_top: str
     roof_slab_bottom: str
@@ -192,6 +203,7 @@ class CabinMaterials:
             beam_z=f"minecraft:{beam_prefix}[axis=z]",
             log_y=f"minecraft:{t}_log[axis=y]",
             log_z=f"minecraft:{t}_log[axis=z]",
+            wood_block=f"minecraft:{t}_wood",
             slab_bottom=f"minecraft:{p}_slab[type=bottom]",
             slab_top=f"minecraft:{t}_slab[type=top]",
             roof_slab_bottom=f"minecraft:{r}_slab[type=bottom]",
@@ -247,23 +259,51 @@ class CabinLayout:
 
     @property
     def x_margin(self) -> int:
-        return max(self.side_trim_margin, self.balcony_overhang)
+        if self.spec.building_style == "chicken_base":
+            return 3
+        if self.spec.building_style == "tree_base":
+            return 6
+        if self.spec.building_style == "treehouse" and self.spec.has_hanging_patio:
+            return 7
+        base_margin = 3 if self.spec.building_style == "treehouse" else self.side_trim_margin
+        return max(base_margin, self.balcony_overhang)
 
     @property
     def east_margin(self) -> int:
+        if self.spec.building_style == "chicken_base":
+            return 3
+        if self.spec.building_style == "tree_base":
+            return 6
+        if self.spec.building_style == "treehouse" and self.spec.has_hanging_patio:
+            return 4
         return max(self.x_margin, self.wing_depth + self.roof_overhang)
 
     @property
     def z_margin(self) -> int:
-        return max(self.roof_overhang, self.balcony_overhang, self.porch_overhang)
+        if self.spec.building_style == "tree_base":
+            return 5
+        if self.spec.building_style == "chicken_base":
+            return 4
+        if self.spec.building_style == "treehouse" and self.spec.has_hanging_patio:
+            return 4
+        base_margin = 3 if self.spec.building_style == "treehouse" else self.roof_overhang
+        return max(base_margin, self.balcony_overhang, self.porch_overhang)
 
     @property
     def total_width(self) -> int:
+        if self.spec.building_style == "chicken_base":
+            return max(15, self.x_margin + self.spec.width + self.east_margin)
         return self.x_margin + self.spec.width + self.east_margin
 
     @property
     def total_length(self) -> int:
+        if self.spec.building_style == "chicken_base":
+            return max(17, self.spec.length + (2 * self.z_margin))
         return self.spec.length + (2 * self.z_margin)
+
+    @property
+    def deck_y(self) -> int:
+        return self.spec.elevation if self.spec.building_style == "treehouse" else 0
 
     @property
     def balcony_y(self) -> int:
@@ -275,10 +315,20 @@ class CabinLayout:
 
     @property
     def roof_base_y(self) -> int:
-        return self.spec.wall_height + 1
+        if self.spec.building_style == "tree_base":
+            trunk_top = max(10, self.spec.wall_height)
+            return trunk_top + 5
+        return self.deck_y + self.spec.wall_height + 1
 
     @property
     def roof_peak_y(self) -> int:
+        if self.spec.building_style == "tree_base":
+            return self.roof_base_y + 5
+        if self.spec.building_style == "treehouse":
+            if self.spec.has_hanging_patio:
+                return self.roof_base_y + (self.spec.width // 2)
+            cabin_half = max(3, (self.spec.width - 4) // 2)
+            return self.roof_base_y + cabin_half
         if self.spec.roof_style == "flat_roof":
             return self.roof_base_y + 1
         if self.spec.roof_style == "dome":
@@ -295,6 +345,14 @@ class CabinLayout:
 
     @property
     def total_height(self) -> int:
+        if self.spec.building_style == "chicken_base":
+            return 17
+        if self.spec.building_style == "tree_base":
+            return self.roof_base_y + 6
+        if self.spec.building_style == "treehouse":
+            canopy_base = self.roof_peak_y if self.spec.has_hanging_patio else self.roof_base_y
+            canopy_top_y = canopy_base + 5
+            return max(canopy_top_y, self.roof_peak_y) + 1
         top_y = self.roof_peak_y
         if self.spec.wing_style == "tower_crown":
             top_y = max(top_y, self.crown_base_y + 5)
@@ -1621,10 +1679,734 @@ def add_lanterns(
         blocks[(center_x, layout.roof_base_y - 1, porch_z)] = mat.lantern_hanging
 
 
+def build_tree_base(
+    spec: CabinSpec, layout: CabinLayout, mat: CabinMaterials
+) -> BlockGrid:
+    """Build a flared-root habitable hollow tree trunk with annex, branches, mushrooms, and canopy."""
+    blocks: BlockGrid = {}
+    center_x = (layout.x_start + layout.x_end) // 2
+    center_z = (layout.z_start + layout.z_end) // 2
+    trunk_top_y = max(10, spec.wall_height)
+    crown_floor_y = trunk_top_y + 1
+    warm_lights = spec.lighting == "warm" or spec.has_lanterns
+
+    # 1. Surrounding mossy forest ground pad with scattered flora
+    ground_palette = (
+        "minecraft:grass_block",
+        "minecraft:moss_block",
+        "minecraft:moss_block",
+        "minecraft:rooted_dirt",
+        "minecraft:coarse_dirt",
+    )
+    for x in range(1, layout.total_width - 1):
+        for z in range(1, layout.total_length - 1):
+            blocks[(x, 0, z)] = pick_textured_block(x, 0, z, ground_palette)
+
+    # 2. Flared root base tapering into a tall, hollow habitable trunk
+    ground_interior, shaft_interior = build_tapered_hollow_trunk(
+        blocks,
+        center_x=center_x,
+        center_z=center_z,
+        trunk_height=trunk_top_y,
+        wood_block=mat.wood_block,
+        log_y=mat.log_y,
+        floor_block=mat.planks,
+    )
+
+    # Recessed front doorway (z = center_z - 3) with stone steps & arched wood pediment
+    door_z = center_z - 3
+    for sx in (center_x - 1, center_x, center_x + 1):
+        blocks[(sx, 0, door_z - 2)] = mat.stone_block(sx, 0, door_z - 2)
+        blocks[(sx, 0, door_z - 1)] = mat.stone_block(sx, 0, door_z - 1)
+    blocks[(center_x, 1, door_z - 2)] = "minecraft:cobblestone_slab[type=bottom]"
+    blocks[(center_x, 1, door_z - 1)] = mat.foundation_slab
+    blocks[(center_x, 0, door_z)] = mat.stone_block(center_x, 0, door_z)
+    blocks[(center_x, 1, door_z)] = AIR
+    blocks[(center_x, 2, door_z)] = AIR
+    blocks[(center_x, 1, door_z + 1)] = mat.door_lower
+    blocks[(center_x, 2, door_z + 1)] = mat.door_upper
+    blocks[(center_x, 3, door_z)] = mat.slab_top
+    blocks[(center_x - 1, 3, door_z)] = mat.stair_east
+    blocks[(center_x + 1, 3, door_z)] = mat.stair_west
+    blocks[(center_x, 4, door_z)] = mat.beam_x
+
+    # Tall mid-trunk recessed vertical glass window above the entrance
+    for wy in range(6, 9):
+        blocks[(center_x, wy, door_z)] = mat.glass_pane_ew
+    blocks[(center_x, 5, door_z - 1)] = mat.slab_top
+    blocks[(center_x, 9, door_z - 1)] = mat.slab_bottom
+
+    # 3. Left stone annex with sloped plank roof & slender brick chimney (when chimney/props enabled)
+    if spec.has_chimney or spec.has_props:
+        ax0, ax1 = center_x - 7, center_x - 4
+        az0, az1 = center_z - 2, center_z + 2
+        for x in range(ax0, ax1 + 1):
+            for z in range(az0, az1 + 1):
+                blocks[(x, 0, z)] = mat.stone_block(x, 0, z)
+                is_wall = x in (ax0, ax1) or z in (az0, az1)
+                if not is_wall:
+                    continue
+                for y in (1, 2):
+                    if z == az0 and x == ax0 + 1 and y == 2:
+                        blocks[(x, y, z)] = "minecraft:iron_bars"
+                    else:
+                        blocks[(x, y, z)] = mat.stone_block(x, y, z)
+        # Connect annex interior cleanly into the ground trunk room
+        for z in range(az0 + 1, az1):
+            blocks[(center_x - 3, 1, z)] = AIR
+            blocks[(center_x - 3, 2, z)] = AIR
+            blocks[(center_x - 4, 1, z)] = AIR
+            blocks[(center_x - 4, 2, z)] = AIR
+        # Sloped wood stair roof leaning into the left trunk wall
+        for step, sx in enumerate((ax0, ax0 + 1, ax0 + 2, ax0 + 3)):
+            ry = 3 + (step // 2)
+            for z in range(az0 - 1, az1 + 2):
+                blocks[(sx, ry, z)] = mat.stair_east
+        # Slender brick chimney rising beside the annex
+        cx, cz = ax0 + 1, az1 - 1
+        for y in range(1, trunk_top_y - 2):
+            blocks[(cx, y, cz)] = "minecraft:bricks"
+        blocks[(cx, trunk_top_y - 2, cz)] = "minecraft:brick_wall"
+        blocks[(cx, trunk_top_y - 1, cz)] = "minecraft:campfire[lit=true,signal_fire=false,waterlogged=false]"
+
+    # 4. Right-side upper branch arm + small cantilevered lookout deck with lanterns
+    branch_y = trunk_top_y - 4
+    for step in range(3, 8):
+        by = branch_y + (step - 3) // 2
+        blocks[(center_x + step, by, center_z)] = mat.beam_x
+        if step in (5, 7) and warm_lights:
+            blocks[(center_x + step, by - 1, center_z)] = "minecraft:chain[axis=y]"
+            blocks[(center_x + step, by - 2, center_z)] = mat.lantern_hanging
+
+    # Small hanging patio/platform tucked below the right branch
+    py = branch_y - 3
+    px0, px1 = center_x + 4, center_x + 6
+    pz0, pz1 = center_z - 1, center_z + 1
+    for x in range(px0, px1 + 1):
+        for z in range(pz0, pz1 + 1):
+            blocks[(x, py, z)] = mat.planks
+            if x == px1 or z in (pz0, pz1):
+                blocks[(x, py + 1, z)] = mat.fence
+    blocks[(px1 - 1, py + 1, center_z)] = "minecraft:amethyst_cluster[facing=up]"
+    if warm_lights:
+        blocks[(px1, py + 2, pz0)] = mat.lantern_standing
+
+    # 5. Ground details: giant red mushrooms, small mushrooms, ferns, and flowers
+    if spec.has_greenery:
+        build_giant_mushroom(blocks, center_x + 6, 1, center_z - 3, stem_height=2)
+        build_giant_mushroom(blocks, center_x - 6, 1, center_z - 5, stem_height=1)
+        for fx, fz, plant in (
+            (center_x + 3, door_z - 2, "minecraft:red_mushroom"),
+            (center_x - 3, door_z - 2, "minecraft:fern"),
+            (center_x + 4, center_z + 3, "minecraft:poppy"),
+            (center_x - 2, door_z - 3, "minecraft:sweet_berry_bush[age=3]"),
+        ):
+            if blocks.get((fx, 1, fz), AIR) == AIR:
+                blocks[(fx, 1, fz)] = plant
+
+    # 6. Interior furnishings + climbable ladder inside trunk up to the lookout crown
+    ladder_z = center_z + 2
+    for y in range(1, crown_floor_y + 1):
+        blocks[(center_x, y, ladder_z)] = "minecraft:ladder[facing=north]"
+    if spec.furnishing_style != "none":
+        blocked = {(center_x, z) for z in range(door_z + 1, center_z + 1)}
+        blocked.update({(center_x, ladder_z), (center_x, ladder_z - 1)})
+        furnish_room_layer(
+            blocks,
+            ground_interior,
+            blocked,
+            0,
+            style=spec.furnishing_style,
+            accent_color=spec.accent_color,
+            center_x=center_x,
+            center_z=center_z,
+            is_upper_floor=False,
+        )
+
+    # 7. Upper treetop glass/wood crown (radius=5) + wide overhanging leaf canopy
+    crown_mask = footprint_mask(
+        center_x - 5, center_x + 5, center_z - 5, center_z + 5, "circle"
+    )
+    crown_perim = mask_perimeter(crown_mask)
+    crown_anchors = select_radial_anchors(
+        center_x - 5, center_x + 5, center_z - 5, center_z + 5, crown_perim
+    )
+    build_masked_platform(
+        blocks,
+        crown_mask,
+        crown_perim,
+        crown_floor_y,
+        fill_block=mat.planks,
+        edge_palette=(mat.wood_block,),
+        anchor_points=crown_anchors,
+        anchor_block=mat.beam_y,
+    )
+    blocks[(center_x, crown_floor_y, ladder_z)] = AIR
+
+    build_masked_shell(
+        blocks,
+        crown_perim,
+        crown_floor_y + 1,
+        crown_floor_y + 3,
+        wall_block=lambda x, y, z: (
+            mat.wood_block
+            if y == crown_floor_y + 3
+            else resolve_curved_glass(
+                x, z, crown_perim, pane_ew=mat.glass_pane_ew, pane_ns=mat.glass_pane_ns
+            )
+        ),
+        anchor_points=crown_anchors,
+        pillar_block=mat.beam_y,
+        top_ring_block=mat.wood_block,
+    )
+
+    # Corbel brace ring underneath the flared treetop lookout deck
+    for bx, bz in (
+        (center_x - 4, center_z),
+        (center_x + 4, center_z),
+        (center_x, center_z - 4),
+        (center_x, center_z + 4),
+    ):
+        blocks[(bx, crown_floor_y - 1, bz)] = mat.wood_block
+
+    if warm_lights:
+        for lx, lz in ((center_x - 4, center_z - 2), (center_x + 4, center_z - 2)):
+            blocks[(lx, crown_floor_y - 1, lz)] = "minecraft:chain[axis=y]"
+            blocks[(lx, crown_floor_y - 2, lz)] = mat.lantern_hanging
+
+    leaf_palette = (
+        "minecraft:oak_leaves[persistent=true]",
+        "minecraft:oak_leaves[persistent=true]",
+        "minecraft:azalea_leaves[persistent=true]",
+        "minecraft:flowering_azalea_leaves[persistent=true]",
+    )
+    build_leaf_canopy(
+        blocks,
+        center_x=center_x,
+        center_z=center_z,
+        base_y=layout.roof_base_y,
+        radius=7,
+        wood_block=mat.wood_block,
+        leaf_palette=leaf_palette,
+        hanging_lantern_block=mat.lantern_hanging if warm_lights else None,
+        drape_skirt=True,
+    )
+    # Drape organic leaf clusters down onto the upper crown rim
+    for x, z in crown_perim:
+        if (x + z) % 2 == 0 and (x, z) not in crown_anchors:
+            blocks[(x, crown_floor_y + 3, z)] = pick_textured_block(x, crown_floor_y + 3, z, leaf_palette)
+
+    return blocks
+
+
+def build_hanging_patio_treehouse(
+    spec: CabinSpec, layout: CabinLayout, mat: CabinMaterials
+) -> BlockGrid:
+    """Build an elevated wooden room with attached hanging patio, stilts, and overhanging canopy."""
+    blocks: BlockGrid = {}
+    deck_y = layout.deck_y
+    center_x = (layout.x_start + layout.x_end) // 2
+    center_z = (layout.z_start + layout.z_end) // 2
+    warm_lights = spec.lighting == "warm" or spec.has_lanterns
+
+    # 1. Grounded flared-root trunk with recessed ground entrance & cobble path
+    build_tree_trunk(
+        blocks,
+        center_x=center_x,
+        center_z=center_z,
+        deck_y=deck_y,
+        log_y=mat.log_y,
+        wood_block=mat.wood_block,
+        branch_x=mat.beam_x,
+        branch_z=mat.beam_z,
+        branch_reach=3,
+        add_trunk_ladder=False,
+    )
+    # Hollow trunk front entrance & ladder shaft rising into the elevated room
+    entry_z = center_z - 2
+    blocks[(center_x, 0, entry_z - 1)] = "minecraft:cobblestone"
+    blocks[(center_x, 0, entry_z - 2)] = "minecraft:mossy_cobblestone"
+    blocks[(center_x, 0, entry_z - 3)] = "minecraft:cobblestone"
+    blocks[(center_x, 1, entry_z)] = mat.door_lower
+    blocks[(center_x, 2, entry_z)] = mat.door_upper
+    blocks[(center_x, 1, entry_z - 1)] = AIR
+    blocks[(center_x, 2, entry_z - 1)] = AIR
+    for y in range(1, deck_y + 1):
+        blocks[(center_x, y, center_z - 1)] = "minecraft:ladder[facing=north]"
+    if spec.has_greenery:
+        for fx in (center_x - 2, center_x + 2):
+            blocks[(fx, 1, entry_z)] = "minecraft:poppy"
+            blocks[(fx, 1, entry_z - 1)] = "minecraft:fern"
+
+    # 2. Elevated main wooden room (x_start..x_end, z_start..z_end, y=deck_y..deck_y+wall_height)
+    wall_top_y = deck_y + spec.wall_height
+    build_platform(
+        blocks,
+        layout.x_start,
+        layout.x_end,
+        layout.z_start,
+        layout.z_end,
+        deck_y,
+        mat.planks,
+        edge_block=mat.roof_planks,
+        corner_block=mat.beam_y,
+    )
+    blocks[(center_x, deck_y, center_z - 1)] = AIR  # ladder hatch
+
+    build_corner_pillars(
+        blocks,
+        layout.x_start,
+        layout.x_end,
+        layout.z_start,
+        layout.z_end,
+        deck_y + 1,
+        wall_top_y,
+        mat.beam_y,
+    )
+    build_beam_frame(
+        blocks,
+        layout.x_start,
+        layout.x_end,
+        layout.z_start,
+        layout.z_end,
+        wall_top_y,
+        beam_x=mat.beam_x,
+        beam_z=mat.beam_z,
+        corner_block=mat.beam_y,
+    )
+
+    use_panes = spec.window_style in ("framed_panes", "simple_panes")
+    win_y = deck_y + 2
+    for y in range(deck_y + 1, wall_top_y):
+        for x in range(layout.x_start, layout.x_end + 1):
+            for z in range(layout.z_start, layout.z_end + 1):
+                is_corner = x in (layout.x_start, layout.x_end) and z in (
+                    layout.z_start,
+                    layout.z_end,
+                )
+                if is_corner or not (
+                    x in (layout.x_start, layout.x_end)
+                    or z in (layout.z_start, layout.z_end)
+                ):
+                    continue
+                if x == layout.x_start and z in (center_z - 1, center_z) and y in (deck_y + 1, deck_y + 2):
+                    # Open double archway onto the west hanging patio
+                    blocks[(x, y, z)] = AIR
+                elif z in (layout.z_start, layout.z_end) and abs(x - center_x) <= 1 and y == win_y:
+                    blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
+                elif x == layout.x_end and abs(z - center_z) <= 1 and y == win_y:
+                    blocks[(x, y, z)] = mat.glass_pane_ns if use_panes else AIR
+                else:
+                    blocks[(x, y, z)] = mat.planks
+
+    # East-side corner stilt posts + cute hanging front swing/seat detail
+    for sx, sz in ((layout.x_end, layout.z_start), (layout.x_end, layout.z_end)):
+        for y in range(0, deck_y):
+            blocks[(sx, y, sz)] = mat.fence
+    blocks[(center_x, deck_y - 1, layout.z_start)] = "minecraft:chain[axis=y]"
+    blocks[(center_x, deck_y - 2, layout.z_start)] = mat.slab_top
+
+    # 3. Attached overhanging / hanging patio deck on the west (-X) side (5x9 expanded)
+    px0, px1 = layout.x_start - 5, layout.x_start - 1
+    pz0, pz1 = layout.z_start, layout.z_end
+    build_platform(
+        blocks,
+        px0,
+        px1,
+        pz0,
+        pz1,
+        deck_y,
+        mat.planks,
+        edge_block=mat.roof_planks,
+        corner_block=mat.beam_y,
+    )
+    # Corbel brace supports under the inner patio edge + 3-sided trapdoor rim fascia
+    for z in range(pz0 + 1, pz1):
+        blocks[(px1, deck_y - 1, z)] = mat.trim_stair_west_top
+        blocks[(px0 - 1, deck_y, z)] = mat.trapdoor("west", open_vertical=True)
+    for x in range(px0, px1 + 1):
+        blocks[(x, deck_y, pz0 - 1)] = mat.trapdoor("north", open_vertical=True)
+        blocks[(x, deck_y, pz1 + 1)] = mat.trapdoor("south", open_vertical=True)
+    blocks[(px0 - 1, deck_y, pz0)] = mat.trapdoor("west", open_vertical=True)
+    blocks[(px0 - 1, deck_y, pz1)] = mat.trapdoor("west", open_vertical=True)
+
+    # Tall slender fence stilts dropping from outer patio corners & mid-posts down to ground
+    for sx in (px0, px0 + 2):
+        for sz in (pz0, pz1):
+            for y in range(0, deck_y):
+                blocks[(sx, y, sz)] = mat.fence
+
+    # Expanded wrap-around patio fence railings + vertical shade canopy posts
+    build_railing_ring(
+        blocks, px0, px1, pz0, pz1, deck_y + 1, mat.fence, skip_sides=("east",)
+    )
+    for sz in (pz0, center_z, pz1):
+        for y in range(deck_y + 2, wall_top_y + 1):
+            blocks[(px0, y, sz)] = mat.fence
+
+    # Extended sloped patio shade canopy with overhanging front/west eaves
+    for z in range(pz0 - 1, pz1 + 2):
+        blocks[(px1, wall_top_y + 1, z)] = mat.roof_slab_bottom
+        blocks[(px1 - 1, wall_top_y + 1, z)] = mat.roof_slab_bottom
+        blocks[(px0 + 2, wall_top_y + 1, z)] = mat.roof_slab_bottom
+        blocks[(px0 + 1, wall_top_y, z)] = mat.roof_slab_top
+        blocks[(px0, wall_top_y, z)] = mat.roof_slab_top
+        blocks[(px0 - 1, wall_top_y, z)] = mat.roof_slab_bottom
+    if warm_lights:
+        blocks[(px0, deck_y + 2, pz0)] = mat.lantern_standing
+        blocks[(px0, deck_y + 2, pz1)] = mat.lantern_standing
+        blocks[(px0 - 1, wall_top_y - 1, center_z)] = mat.lantern_hanging
+    if spec.has_greenery:
+        blocks[(px0 + 1, deck_y + 1, pz1 - 1)] = POTTED_FLOWERS[0]
+        blocks[(px0 + 1, deck_y + 1, pz0 + 1)] = POTTED_FLOWERS[2]
+
+    # 4. Pitched roof over the main room + thick upper trunk + overhanging leaf canopy
+    ridge_cap = "minecraft:snow[layers=4]" if spec.snow_roof else mat.roof_slab_bottom
+    build_pitched_roof(
+        blocks,
+        layout.x_start,
+        layout.x_end,
+        layout.z_start,
+        layout.z_end,
+        layout.roof_base_y,
+        stair_east=mat.stair_east,
+        stair_west=mat.stair_west,
+        trim_stair_east_top=mat.trim_stair_east_top,
+        trim_stair_west_top=mat.trim_stair_west_top,
+        trim_slab_top=mat.roof_slab_top,
+        gable_wall_block=mat.roof_planks,
+        gable_tie_beam_block=mat.beam_x,
+        ridge_beam_block=mat.beam_z,
+        ridge_cap_block=ridge_cap,
+        overhang=1,
+        closed_gables=True,
+    )
+
+    # 2x2 upper tree trunk rising through the rear-center roof into the crown
+    for tx in (center_x - 1, center_x):
+        for tz in (center_z + 1, center_z + 2):
+            for y in range(wall_top_y + 1, layout.roof_peak_y + 3):
+                blocks[(tx, y, tz)] = mat.wood_block
+
+    leaf_palette = (
+        "minecraft:oak_leaves[persistent=true]",
+        "minecraft:oak_leaves[persistent=true]",
+        "minecraft:azalea_leaves[persistent=true]",
+        "minecraft:flowering_azalea_leaves[persistent=true]",
+    )
+    canopy_r = min((layout.x_end - layout.x_start) // 2 + 3, 7)
+    build_leaf_canopy(
+        blocks,
+        center_x=center_x,
+        center_z=center_z,
+        base_y=layout.roof_peak_y,
+        radius=canopy_r,
+        wood_block=mat.wood_block,
+        leaf_palette=leaf_palette,
+        hanging_lantern_block=mat.lantern_hanging if warm_lights else None,
+    )
+    # Fuller lower canopy skirt & 2-block-long drooping leaf vines around the perimeter
+    for x in range(center_x - canopy_r, center_x + canopy_r + 1):
+        for z in range(center_z - canopy_r, center_z + canopy_r + 1):
+            dist = max(abs(x - center_x), abs(z - center_z))
+            if dist >= canopy_r - 1 and blocks.get((x, layout.roof_peak_y, z), AIR) != AIR:
+                if blocks.get((x, layout.roof_peak_y - 1, z), AIR) == AIR and (x + z) % 2 == 0:
+                    blocks[(x, layout.roof_peak_y - 1, z)] = leaf_palette[2]
+                    if (x * 3 + z) % 4 == 0 and blocks.get((x, layout.roof_peak_y - 2, z), AIR) == AIR:
+                        blocks[(x, layout.roof_peak_y - 2, z)] = leaf_palette[3]
+
+    # 5. Furnish the elevated main room while keeping ladder hatch and patio doorway clear
+    if spec.furnishing_style != "none":
+        interior = {
+            (x, z)
+            for x in range(layout.x_start + 1, layout.x_end)
+            for z in range(layout.z_start + 1, layout.z_end)
+        }
+        blocked = {
+            (center_x, center_z - 1),
+            (center_x, center_z - 2),
+            (layout.x_start + 1, center_z - 1),
+            (layout.x_start + 1, center_z),
+        }
+        furnish_room_layer(
+            blocks,
+            interior,
+            blocked,
+            deck_y,
+            style=spec.furnishing_style,
+            accent_color=spec.accent_color,
+            center_x=center_x,
+            center_z=center_z,
+            is_upper_floor=False,
+        )
+    if warm_lights:
+        blocks[(center_x, layout.roof_peak_y - 2, center_z)] = mat.lantern_hanging
+
+    return blocks
+
+
+def build_treehouse(
+    spec: CabinSpec, layout: CabinLayout, mat: CabinMaterials
+) -> BlockGrid:
+    """Build an elevated treehouse with flared trunk, branches, deck, cabin, and canopy."""
+    blocks: BlockGrid = {}
+    deck_y = layout.deck_y
+    center_x = (layout.x_start + layout.x_end) // 2
+    center_z = (layout.z_start + layout.z_end) // 2
+    half_span = min(layout.x_end - layout.x_start, layout.z_end - layout.z_start) // 2
+
+    # 1. Grounded flared-root trunk + diagonal support branches underneath the deck
+    build_tree_trunk(
+        blocks,
+        center_x=center_x,
+        center_z=center_z,
+        deck_y=deck_y,
+        log_y=mat.log_y,
+        wood_block=mat.wood_block,
+        branch_x=mat.beam_x,
+        branch_z=mat.beam_z,
+        branch_reach=max(3, half_span - 1),
+        ladder_facing="north",
+    )
+
+    # Front access ladder column rising from the ground to the open front deck edge
+    front_edge_z = layout.z_start
+    blocks[(center_x, 0, front_edge_z - 1)] = "minecraft:mossy_cobblestone"
+    blocks[(center_x, 0, front_edge_z - 2)] = "minecraft:cobblestone"
+    for y in range(0, deck_y + 1):
+        blocks[(center_x, y, front_edge_z)] = mat.log_y
+    for y in range(1, deck_y + 1):
+        blocks[(center_x, y, front_edge_z - 1)] = "minecraft:ladder[facing=north]"
+
+    # 2. Elevated circular wooden platform with wrap-around fence railing
+    deck_mask = footprint_mask(
+        layout.x_start, layout.x_end, layout.z_start, layout.z_end, "circle"
+    )
+    deck_perim = mask_perimeter(deck_mask)
+    deck_anchors = select_radial_anchors(
+        layout.x_start, layout.x_end, layout.z_start, layout.z_end, deck_perim
+    )
+    build_masked_platform(
+        blocks,
+        deck_mask,
+        deck_perim,
+        deck_y,
+        fill_block=mat.planks,
+        edge_palette=(mat.roof_planks,),
+        anchor_points=deck_anchors,
+        anchor_block=mat.beam_y,
+    )
+
+    warm_lights = spec.lighting == "warm" or spec.has_lanterns
+    for x, z in deck_perim:
+        if x == center_x and z == front_edge_z:
+            continue
+        blocks[(x, deck_y + 1, z)] = mat.fence
+        if (x, z) in deck_anchors and warm_lights:
+            blocks[(x, deck_y + 2, z)] = mat.fence
+            blocks[(x, deck_y + 3, z)] = mat.lantern_standing
+
+    # Keep the front ladder landing & railing entry unobstructed
+    blocks[(center_x, deck_y + 1, front_edge_z)] = AIR
+    blocks[(center_x, deck_y, front_edge_z)] = mat.planks
+
+    # 3. Elevated cabin nestled inside the deck (leaving a wrap-around walkway)
+    cabin_half = max(3, half_span - 2)
+    cx0, cx1 = center_x - cabin_half, center_x + cabin_half
+    cz0, cz1 = center_z - cabin_half, center_z + cabin_half
+    wall_top_y = deck_y + spec.wall_height
+
+    build_corner_pillars(blocks, cx0, cx1, cz0, cz1, deck_y + 1, wall_top_y, mat.beam_y)
+    build_beam_frame(
+        blocks,
+        cx0,
+        cx1,
+        cz0,
+        cz1,
+        wall_top_y,
+        beam_x=mat.beam_x,
+        beam_z=mat.beam_z,
+        corner_block=mat.beam_y,
+    )
+
+    use_panes = spec.window_style in ("framed_panes", "simple_panes")
+    win_y = deck_y + 2
+    front_wins = (center_x - 2, center_x + 2) if cabin_half >= 4 else ()
+    back_wins = (center_x - 1, center_x + 1) if cabin_half >= 4 else (center_x,)
+    side_wins = (center_z - 1, center_z, center_z + 1) if cabin_half >= 4 else (center_z,)
+
+    for y in range(deck_y + 1, wall_top_y):
+        for x in range(cx0, cx1 + 1):
+            for z in range(cz0, cz1 + 1):
+                is_corner = x in (cx0, cx1) and z in (cz0, cz1)
+                if is_corner or not (x in (cx0, cx1) or z in (cz0, cz1)):
+                    continue
+                if z == cz0 and x == center_x and y == deck_y + 1:
+                    blocks[(x, y, z)] = mat.door_lower
+                elif z == cz0 and x == center_x and y == deck_y + 2:
+                    blocks[(x, y, z)] = mat.door_upper
+                elif z == cz0 and x in front_wins and y == win_y:
+                    blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
+                elif z == cz1 and x in back_wins and y == win_y:
+                    blocks[(x, y, z)] = mat.glass_pane_ew if use_panes else AIR
+                elif x in (cx0, cx1) and z in side_wins and y == win_y:
+                    blocks[(x, y, z)] = mat.glass_pane_ns if use_panes else AIR
+                else:
+                    blocks[(x, y, z)] = mat.planks
+
+    # Rear spine trunk rising behind the cabin up into the leafy crown
+    for y in range(deck_y + 1, layout.roof_base_y + 3):
+        blocks[(center_x, y, cz1)] = mat.wood_block
+        if (center_x, cz1 + 1) in deck_mask:
+            blocks[(center_x, y, cz1 + 1)] = mat.wood_block
+
+    # 4. Cabin pitched roof + multi-layered leafy tree canopy above
+    ridge_cap = "minecraft:snow[layers=4]" if spec.snow_roof else mat.roof_slab_bottom
+    build_pitched_roof(
+        blocks,
+        cx0,
+        cx1,
+        cz0,
+        cz1,
+        layout.roof_base_y,
+        stair_east=mat.stair_east,
+        stair_west=mat.stair_west,
+        trim_stair_east_top=mat.trim_stair_east_top,
+        trim_stair_west_top=mat.trim_stair_west_top,
+        trim_slab_top=mat.roof_slab_top,
+        gable_wall_block=mat.roof_planks,
+        gable_tie_beam_block=mat.beam_x,
+        ridge_beam_block=mat.beam_z,
+        ridge_cap_block=ridge_cap,
+        overhang=1,
+        closed_gables=True,
+    )
+
+    leaf_palette = (
+        "minecraft:oak_leaves[persistent=true]",
+        "minecraft:oak_leaves[persistent=true]",
+        "minecraft:azalea_leaves[persistent=true]",
+        "minecraft:flowering_azalea_leaves[persistent=true]",
+    )
+    build_leaf_canopy(
+        blocks,
+        center_x=center_x,
+        center_z=center_z,
+        base_y=layout.roof_base_y,
+        radius=half_span + 1,
+        wood_block=mat.wood_block,
+        leaf_palette=leaf_palette,
+        hanging_lantern_block=mat.lantern_hanging if warm_lights else None,
+    )
+
+    # 5. Furnish the elevated cabin room and decorate the wrap-around deck
+    if spec.furnishing_style != "none":
+        interior = {
+            (x, z)
+            for x in range(cx0 + 1, cx1)
+            for z in range(cz0 + 1, cz1)
+        }
+        blocked = {(center_x, z) for z in range(cz0 + 1, center_z + 1)}
+        furnish_room_layer(
+            blocks,
+            interior,
+            blocked,
+            deck_y,
+            style=spec.furnishing_style,
+            accent_color=spec.accent_color,
+            center_x=center_x,
+            center_z=center_z,
+            is_upper_floor=False,
+        )
+
+    if warm_lights:
+        blocks[(center_x, layout.roof_peak_y - 2, center_z)] = mat.lantern_hanging
+        # Under-branch hanging lanterns illuminating the trunk base
+        for bx in (center_x - 3, center_x + 3):
+            if blocks.get((bx, deck_y - 1, center_z), AIR) != AIR:
+                blocks[(bx, deck_y - 2, center_z)] = mat.lantern_hanging
+
+    # Barrels and flower pots on the open wrap-around deck
+    for bx in (cx0 - 1, cx1 + 1):
+        if (bx, center_z + 1) in deck_mask - deck_perim:
+            place_barrel(blocks, bx, deck_y + 1, center_z + 1)
+            if spec.has_greenery:
+                blocks[(bx, deck_y + 2, center_z + 1)] = POTTED_FLOWERS[0]
+        if spec.has_greenery and (bx, cz0) in deck_mask - deck_perim:
+            blocks[(bx, deck_y + 1, cz0)] = POTTED_FLOWERS[2]
+
+    return blocks
+
+
+def build_chicken_base(
+    spec: CabinSpec, layout: CabinLayout, mat: CabinMaterials
+) -> BlockGrid:
+    """Build a giant Minecraft chicken-shaped base with furnished interior and lighting."""
+    blocks: BlockGrid = {}
+    center_x = layout.total_width // 2
+    base_z = max(0, (layout.total_length - 17) // 2)
+    warm_lights = spec.lighting == "warm" or spec.has_lanterns
+
+    body_interior, (ladder_x, ladder_z) = build_voxel_chicken(
+        blocks,
+        center_x=center_x,
+        base_z=base_z,
+        floor_block=mat.planks,
+        pillar_block=mat.beam_y,
+    )
+
+    if spec.furnishing_style != "none":
+        blocked = {
+            (ladder_x, ladder_z),
+            (ladder_x, ladder_z - 1),
+            (ladder_x, ladder_z + 1),
+        }
+        furnish_room_layer(
+            blocks,
+            body_interior,
+            blocked,
+            4,
+            style=spec.furnishing_style,
+            accent_color=spec.accent_color,
+            center_x=center_x,
+            center_z=base_z + 10,
+            is_upper_floor=False,
+        )
+
+    if warm_lights:
+        # Warm interior ceiling lanterns & subtle shroomlight floor accents
+        blocks[(center_x - 2, 9, base_z + 8)] = mat.lantern_hanging
+        blocks[(center_x + 2, 9, base_z + 12)] = mat.lantern_hanging
+        blocks[(center_x, 4, base_z + 8)] = "minecraft:shroomlight"
+        # Entryway lanterns beside the ground path
+        blocks[(center_x - 2, 1, base_z + 4)] = mat.lantern_standing
+        blocks[(center_x + 2, 1, base_z + 4)] = mat.lantern_standing
+
+    if spec.has_greenery:
+        for fx, fz, plant in (
+            (center_x - 3, base_z + 3, "minecraft:dandelion"),
+            (center_x + 3, base_z + 3, "minecraft:oxeye_daisy"),
+            (center_x - 4, base_z + 5, "minecraft:fern"),
+            (center_x + 4, base_z + 5, "minecraft:cornflower"),
+        ):
+            if blocks.get((fx, 1, fz), AIR) == AIR:
+                blocks[(fx, 1, fz)] = plant
+
+    return blocks
+
+
 def build_cabin_from_spec(spec: CabinSpec) -> tuple[BlockGrid, CabinLayout]:
     """Assemble a complete building block grid and layout from a validated CabinSpec."""
     layout = CabinLayout(spec=spec)
     materials = CabinMaterials.from_spec(spec)
+    if spec.building_style == "chicken_base":
+        return build_chicken_base(spec, layout, materials), layout
+    if spec.building_style == "tree_base":
+        return build_tree_base(spec, layout, materials), layout
+    if spec.building_style == "treehouse":
+        if spec.has_hanging_patio:
+            return build_hanging_patio_treehouse(spec, layout, materials), layout
+        return build_treehouse(spec, layout, materials), layout
     if spec.shape in ("circle", "ring"):
         return build_shaped_structure(spec, layout, materials), layout
 
